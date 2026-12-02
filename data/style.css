@@ -580,15 +580,23 @@ popover.search-popover > contents {
 
 /* ----------------------------------------------------- shared contextual UI */
 
+/* Fixed 92px cluster. Targets stay in the 28-32px range and the 8px outer
+   gap keeps the cluster clear of the duration column without reflowing the
+   row when the reveal pair appears. */
 .row-actions {
   min-width: 92px;
-  min-height: 28px;
+  min-height: 32px;
+  margin-left: 4px;
+  margin-right: 4px;
+  padding: 0;
 }
 
 .row-actions .reveal-controls {
   transition: opacity 120ms ease-out;
 }
 
+/* Opacity only, never display/size: this class hides the unmarked rating and
+   heart pair and the hover-only Play/Shuffle extras, so nothing may reflow. */
 .actions-hidden {
   opacity: 0;
 }
@@ -602,7 +610,12 @@ popover.search-popover > contents {
   transition: background-color 120ms ease-out;
 }
 
+.rating-trigger:hover {
+  background-color: alpha(@destructive_bg_color, 0.12);
+}
+
 .rating-trigger-value {
+  min-width: 8px;
   font-size: 10px;
   font-weight: 700;
 }
@@ -611,12 +624,25 @@ popover.search-popover > contents {
   color: @destructive_color;
 }
 
+.rating-trigger.has-rating:hover {
+  background-color: alpha(@destructive_bg_color, 0.16);
+}
+
 .overflow-button {
   padding: 0;
   min-width: 28px;
   min-height: 28px;
   border-radius: 9999px;
   background: transparent;
+  transition: background-color 120ms ease-out;
+}
+
+.overflow-button:hover {
+  background-color: alpha(@window_fg_color, 0.10);
+}
+
+.overflow-button:active {
+  background-color: alpha(@window_fg_color, 0.16);
 }
 
 /* ---------------------------------------------------------- album tile chrome */
@@ -633,15 +659,24 @@ popover.search-popover > contents {
   background-color: alpha(black, 0.55);
   color: #ffffff;
   opacity: 0;
-  transition: opacity 120ms ease-out;
+  transition: opacity 120ms ease-out, background-color 120ms ease-out;
 }
 
 .album-play image {
   color: #ffffff;
 }
 
-.album-tile.hovered .album-play {
+.album-tile.hovered .album-play,
+.album-tile:focus-within .album-play {
   opacity: 1;
+}
+
+.album-play:hover {
+  background-color: alpha(black, 0.70);
+}
+
+.album-play:active {
+  background-color: alpha(black, 0.80);
 }
 
 .album-actions {
@@ -650,12 +685,51 @@ popover.search-popover > contents {
   background-color: alpha(black, 0.55);
 }
 
-/* ------------------------------------------------------------------- focus */
+/* The scrim sits on artwork, so its controls need light ink in both themes. */
+.album-actions .overflow-button {
+  color: #ffffff;
+}
 
+.album-actions .overflow-button:hover {
+  background-color: alpha(#ffffff, 0.16);
+}
+
+.album-actions .rating-trigger {
+  color: #ffffff;
+}
+
+.album-actions .rating-trigger image {
+  color: alpha(#ffffff, 0.92);
+}
+
+.album-actions .rating-trigger.has-rating image {
+  color: @destructive_color;
+}
+
+.album-actions .favorite-button image {
+  color: alpha(#ffffff, 0.92);
+}
+
+.album-actions .favorite-button.active {
+  background-color: alpha(#ffffff, 0.16);
+}
+
+.album-actions .favorite-button.active image {
+  color: @destructive_color;
+}
+
+/* ------------------------------------------------------------------- focus */
+/* Inset ring so it reads against the row/cover in light and dark alike. */
+
+.focus-ring,
 .album-tile:focus,
 .album-tile:focus-visible,
 .artist-row:focus,
-.track-row:focus {
+.artist-row:focus-visible,
+.track-row:focus,
+.track-row:focus-visible,
+.rating-trigger:focus-visible,
+.overflow-button:focus-visible {
   box-shadow: inset 0 0 0 2px @accent_color;
 }
 
@@ -676,7 +750,9 @@ popover.search-popover > contents {
 .reduced-motion .track-row,
 .reduced-motion .album-tile,
 .reduced-motion .row-actions,
+.reduced-motion .reveal-controls,
 .reduced-motion .rating-trigger,
+.reduced-motion .overflow-button,
 .reduced-motion .album-play,
 .reduced-motion .favorite-button {
   transition: none;

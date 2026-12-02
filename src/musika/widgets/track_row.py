@@ -128,6 +128,15 @@ class TrackRow(Gtk.Box):
         player.connect("playing-changed", lambda *_: self._update_playing())
         player.connect("queue-changed", lambda *_: self._update_playing())
 
+        self.connect("notify::width", self._update_density)
+
+    def _update_density(self, *_args) -> None:
+        width = self.get_width()
+        self.album_label.set_visible(self._show_album and width >= 900)
+        self.plays_label.set_visible(
+            bool(self._track and self._track.play_count) and width >= 820
+        )
+
     def set_context_callback(self, callback) -> None:
         self._context_cb = callback
 
@@ -190,13 +199,13 @@ class TrackRow(Gtk.Box):
         self.duration.set_text(track.duration_text)
         plays = int(track.play_count or 0)
         self.plays_label.set_text(f"{plays}×" if plays else "")
-        self.plays_label.set_visible(bool(plays))
         self.plays_label.set_tooltip_text(f"Played {plays} times" if plays else None)
         self.number.set_text(str(number) if number > 0 else "")
         if self.cover is not None:
             self.cover.set_art(track.art_path)
         self.refresh_marks()
         self._update_playing()
+        self._update_density()
 
     def refresh_marks(self) -> None:
         track = self._track
