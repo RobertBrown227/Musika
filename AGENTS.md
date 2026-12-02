@@ -53,17 +53,43 @@ Album pages end with **Find covers** and **Find live versions** buttons. They
 call `present_stream_search` in `src/musika/widgets/stream_dialog.py`, which
 searches YouTube directly and reuses the links card, without needing the AI.
 
-The player has a 10-band graphic equalizer (`equalizer-10bands`) attached
-through `playbin`'s `audio-filter`. `Player` owns the element and band values;
-`src/musika/widgets/equalizer.py` draws the dialog and handles built-in/user
-presets. The state lives in the `equalizer_*` config keys. Removing the filter
-(`audio-filter = None`) when disabled keeps the bypass path free of DSP.
+The player has a filter bin (`audioconvert ! equalizer-10bands ! spectrum !
+audioconvert`) attached through `playbin`'s `audio-filter`. `Player` owns the EQ
+bands and the GStreamer spectrum tap; `src/musika/widgets/equalizer.py` draws
+the EQ dialog and `src/musika/views/visualizer.py` renders the live spectrum.
+`spectrum` posts bus messages only while the MilkDrop page is mapped; the
+`audio-filter` is set to `None` when both the EQ and visualizer are off so the
+bypass path stays free of DSP. The visualizer is Butterchurn, a WebGL MilkDrop
+engine, in a WebKitGTK 6 `WebView` (`src/musika/views/visualizer.py`). The
+vendored bundle and 395 presets live in `data/milkdrop/`; `tools/install-local.sh`
+copies them to `~/.local/share/musika/milkdrop`. Python sends the GStreamer
+spectrum to the page via `window.setSpectrum()` and only calls
+`window.setRunning()` while the page is mapped. The canvas backing store is
+sized to `clientWidth/clientHeight * pixelRatio` (not left at the 300×150
+default) or presets look violently zoomed. The preset panel is built in HTML:
+a thumbnail grid of every preset from `data/milkdrop/previews/` (mapped by
+`previews.js`), with All/Favourites tabs, a filter field, Featured and
+Favourites sections. Starring a preset posts `{type:"favourite"}` to Python,
+which persists the list in `milkdrop_favourites`. Regenerate all shots
+with `xvfb-run -a env PYTHONPATH=src python3 tools/shoot-milkdrop-previews.py`;
+`--featured` limits it to the curated set and `--force` re-renders existing
+files. WebKitGTK 6 GIR is optional at
+runtime: `install-local.sh` downloads the user-space typelibs into
+`~/.local/share/musika/webkit6`, and `musika/__init__.py` puts that on
+`GI_TYPELIB_PATH` before GI initialises. If the runtime lib is missing, the page
+explains `sudo apt install gir1.2-webkit-6.0`. EQ state lives in the
+`equalizer_*` config keys; the last preset is `milkdrop_preset`.
 
 Cover art is loaded through `CoverStore.texture_async`, which decodes and scales
 on daemon workers and creates the GTK texture on the main loop. The album grid
 pages in 96 tiles at a time and the big grid only requests covers for the
 visible viewport plus a one-tile margin; keep those paths off the main thread
-when changing them.
+when changing them. `src/musika/palette.py` pulls a two-hue gradient out of the
+cover (`gradient_colors`); `PlayerBar._sync_art_colours` feeds it to the seek
+bar, the playing-bars indicator and a per-widget CSS provider that tints the
+play/pause button (flat dominant colour when paused, gradient while playing).
+`readable_ink` picks white or near-black for the icon so bright covers stay
+legible. Covers with no usable hue fall back to the cyan/magenta brand pair.
 
 Live radio lives in `src/musika/radio.py` and `data/radio/`. The catalog is the
 RayDeehOh station list: 109 Global and BBC stations, with MP3 or HLS stream URLs

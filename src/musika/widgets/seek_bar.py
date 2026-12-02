@@ -16,7 +16,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GObject, Gtk
 
-# The app icon's neon signature, used only where playback is doing something.
+# The app icon's neon signature, used when the artwork offers no colour of its
+# own.
 CYAN = (0.22, 0.85, 1.0)
 MAGENTA = (1.0, 0.32, 0.82)
 
@@ -49,6 +50,7 @@ class SeekBar(Gtk.DrawingArea):
         self._hover_source = 0
         self._last_frame = 0.0
         self._start_x = 0.0
+        self._colors = (CYAN, MAGENTA)
         self.set_hexpand(True)
         self.set_size_request(-1, 30)
         self.set_can_focus(True)
@@ -86,6 +88,14 @@ class SeekBar(Gtk.DrawingArea):
 
     def get_fraction(self) -> float:
         return self._fraction
+
+    def set_colors(self, colors) -> None:
+        """Tint the fill from the cover; ``None`` restores the brand pair."""
+        colors = colors or (CYAN, MAGENTA)
+        if colors == self._colors:
+            return
+        self._colors = colors
+        self.queue_draw()
 
     # ----------------------------------------------------------------- events
 
@@ -184,10 +194,11 @@ class SeekBar(Gtk.DrawingArea):
         rgba.parse(f"rgba({fallback[0]}, {fallback[1]}, {fallback[2]}, {fallback[3]})")
         return rgba
 
-    def _brand_gradient(self, width: float):
+    def _gradient(self, width: float):
+        first, second = self._colors
         gradient = cairo.LinearGradient(0, 0, max(width, 1), 0)
-        gradient.add_color_stop_rgba(0.0, *CYAN, 0.98)
-        gradient.add_color_stop_rgba(1.0, *MAGENTA, 0.98)
+        gradient.add_color_stop_rgba(0.0, *first, 0.98)
+        gradient.add_color_stop_rgba(1.0, *second, 0.98)
         return gradient
 
     def _draw(self, _area, context, width: int, height: int) -> None:
@@ -210,7 +221,8 @@ class SeekBar(Gtk.DrawingArea):
 
         if self._fraction > 0:
             glow = 0.10 + 0.16 * lift
-            context.set_source_rgba(MAGENTA[0], MAGENTA[1], MAGENTA[2], glow)
+            second = self._colors[1]
+            context.set_source_rgba(second[0], second[1], second[2], glow)
             _rounded(
                 context,
                 0,
@@ -220,7 +232,7 @@ class SeekBar(Gtk.DrawingArea):
                 (track_height + 4.0) / 2,
             )
             context.fill()
-            context.set_source(self._brand_gradient(filled))
+            context.set_source(self._gradient(filled))
             _rounded(context, 0, top, filled, track_height, track_height / 2)
             context.fill()
 
@@ -229,7 +241,8 @@ class SeekBar(Gtk.DrawingArea):
         cy = height / 2
 
         if lift > 0.01:
-            context.set_source_rgba(MAGENTA[0], MAGENTA[1], MAGENTA[2], 0.20 * lift)
+            second = self._colors[1]
+            context.set_source_rgba(second[0], second[1], second[2], 0.20 * lift)
             context.arc(cx, cy, radius + 5.0, 0, math.pi * 2)
             context.fill()
 
@@ -238,6 +251,6 @@ class SeekBar(Gtk.DrawingArea):
         context.arc(cx, cy, radius, 0, math.pi * 2)
         context.fill()
         context.set_line_width(1.8)
-        context.set_source(self._brand_gradient(max(cx, 1.0)))
+        context.set_source(self._gradient(max(cx, 1.0)))
         context.arc(cx, cy, radius, 0, math.pi * 2)
         context.stroke()

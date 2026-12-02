@@ -49,6 +49,8 @@ DEFAULTS: dict[str, Any] = {
     "close_to_tray": True,
     "last_scan": 0,
     "songs_sort": "title",
+    "milkdrop_preset": "",
+    "milkdrop_favourites": [],
     "window_width": 1180,
     "window_height": 760,
     "window_maximized": False,

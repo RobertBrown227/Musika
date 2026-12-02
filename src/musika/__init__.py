@@ -1,8 +1,40 @@
 """Musika — a small, native music library and player for local audio files."""
 
+import glob
+import os
+from pathlib import Path
+
+
+def _prepare_webkit_typelibs() -> None:
+    """Expose install-local's user-space WebKit 6 GIR bundle before GI loads."""
+    system = [
+        "/usr/lib/*/girepository-1.0/WebKit-6.0.typelib",
+        "/usr/lib64/girepository-1.0/WebKit-6.0.typelib",
+        "/usr/lib/girepository-1.0/WebKit-6.0.typelib",
+        "/usr/local/lib/*/girepository-1.0/WebKit-6.0.typelib",
+    ]
+    if any(Path(path).is_file() for pattern in system for path in glob.glob(pattern)):
+        return
+    data_home = Path(
+        os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    )
+    for gir in (data_home / "musika").glob("webkit6/usr/lib/*/girepository-1.0"):
+        if not (gir / "WebKit-6.0.typelib").is_file():
+            continue
+        current = os.environ.get("GI_TYPELIB_PATH", "")
+        value = str(gir)
+        if value not in current.split(os.pathsep):
+            os.environ["GI_TYPELIB_PATH"] = (
+                value + (os.pathsep + current if current else "")
+            )
+        return
+
+
+_prepare_webkit_typelibs()
+
 APP_ID = "io.github.musika.Musika"
 APP_NAME = "Musika"
-APP_VERSION = "1.02"
+APP_VERSION = "1.03"
 APP_ICON = APP_ID
 
 __all__ = ["APP_ID", "APP_NAME", "APP_VERSION", "APP_ICON"]

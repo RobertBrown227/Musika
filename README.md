@@ -22,11 +22,27 @@ sign in to.
 Point Musika at a folder and it reads the tags, caches the cover art and keeps
 the library in sync. It is built for big local collections: fast scanning,
 search that suggests as you type, and album pages that take their colour from
-the cover. There is also an assistant that can play, queue and build playlists
-for you — and if you ask for something you do not own, it can look it up on
-YouTube and play it without leaving the app.
+the cover. There is a full MilkDrop-compatible visualiser, an assistant that can
+play, queue and build playlists for you, and — if you ask for something you do
+not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
+
+## New in V1.03
+
+- **Visualiser.** The procedural page is gone: the **Visualiser** is now a real
+  MilkDrop-compatible preset engine (Butterchurn over WebGL) with **395 community
+  presets**. Open the browser for a screenshot grid of every preset with search,
+  **Featured** picks and a **Favourites** tab; star any preset and it comes back
+  next time. Previous / next / random controls sit in the top bar, and the image
+  freezes when playback stops instead of spinning in silence. Press
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> or pick **Visualiser** in the
+  sidebar.
+- **Colour from the cover.** The seek bar, the small now-playing level bars and
+  the play/pause button are tinted with a two-hue gradient sampled from the
+  current album art — a flat dominant colour when paused, the gradient while
+  playing. Covers without a usable hue fall back to the brand cyan/magenta, and
+  the icon colour flips for contrast on bright artwork.
 
 ## New in V1.02
 
@@ -63,8 +79,8 @@ YouTube and play it without leaving the app.
   the machine unless you ask the assistant to search YouTube.
 - **Built for a real library.** 9,000 songs on a laptop: incremental scans,
   pre-scaled artwork, a virtualised song list, a pannable art wall.
-- **Looks like it belongs.** libadwaita widgets, light and dark, and an album
-  page that tints itself with the dominant colour of its cover.
+- **Looks like it belongs.** libadwaita widgets, light and dark, album pages
+  tinted with their cover, and a player bar that follows the artwork too.
 - **Honest automation.** A JSON CLI, an MCP server, and an assistant that shows
   you what it is about to do — with a Save button before anything is written.
 
@@ -85,9 +101,9 @@ YouTube and play it without leaving the app.
   `~/.cache/musika/covers`.
 - **Artist images** — portraits cached in `~/.cache/musika/artists`, shown as
   avatars with an initials fallback.
-- **Browse** — Albums, Radio, Compilations, Artists, Songs, Genres, Playlists,
-  all sharing one navigation stack, so opening an album and pressing back
-  returns you exactly where you were.
+- **Browse** — Albums, Radio, Favourites, Big Grid, Visualiser, Compilations,
+  Songs, Artists, Genres and Playlists, all sharing one navigation stack, so
+  opening an album and pressing back returns you exactly where you were.
 
 ### Find and play
 
@@ -113,6 +129,19 @@ YouTube and play it without leaving the app.
 - **Tray and media keys** — a StatusNotifierItem (play/pause, next, previous,
   show, mini player, quit) and MPRIS v2, so keyboard media keys, desktop media
   widgets and `playerctl` all work.
+
+### Visualiser
+
+- **Real MilkDrop presets** — Butterchurn, the JavaScript MilkDrop engine, runs
+  in a WebKitGTK 6 canvas. All four community preset packs are bundled, giving
+  **395 unique presets**; nothing is downloaded at runtime.
+- **Browse by screenshot** — the panel shows a rendered thumbnail of every
+  preset, with **Featured**, **Favourites** and **All visualisers** sections and
+  a filter field. Click a card to load it; the current preset stays outlined.
+- **Favourites** — the star on any card (or the **★ Favourites** tab) keeps a
+  shortlist. Favourites and the last preset are saved in the config.
+- **Controls** — previous, next and random in the top bar. Playback pauses the
+  animation, and leaving the page stops the render loop and the spectrum tap.
 
 ### Radio
 
@@ -223,6 +252,8 @@ YouTube and play it without leaving the app.
 - GTK 4 ≥ 4.10, libadwaita ≥ 1.5, PyGObject, `mutagen`
 - GStreamer 1.0 with the base, good, bad and ugly plugin sets
 - Optional: `yt-dlp` for the assistant's YouTube search and playback
+- Optional: WebKitGTK 6 (`gir1.2-webkit-6.0` on Debian/Ubuntu) for the
+  visualiser; without it the page shows the install command instead
 
 On Debian/Ubuntu:
 
@@ -248,8 +279,11 @@ To install it for the current user (launchers, desktop entry and icon):
 ```
 
 This symlinks `musika`, `musika-cli` and `musika-mcp` into `~/.local/bin`,
-installs the desktop entry and copies the icon into
-`~/.local/share/icons/hicolor`.
+installs the desktop entry, copies the icon into
+`~/.local/share/icons/hicolor`, and installs the radio and visualiser assets. If
+the WebKitGTK 6 GIR bindings are missing system-wide it fetches the small
+typelibs into `~/.local/share/musika/webkit6` for the current user, so no sudo
+is needed.
 
 ### First steps
 
@@ -257,7 +291,8 @@ installs the desktop entry and copies the icon into
 2. The scan runs in the background; the sidebar footer shows progress.
 3. Click an album or a song to play. Right-click a song for the context menu.
 4. <kbd>Ctrl</kbd>+<kbd>F</kbd> to search, <kbd>F9</kbd> to hide the sidebar,
-   <kbd>Ctrl</kbd>+<kbd>K</kbd> for the assistant.
+   <kbd>Ctrl</kbd>+<kbd>K</kbd> for the assistant, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>
+   for the visualiser.
 
 ### Where things live
 
@@ -269,6 +304,9 @@ installs the desktop entry and copies the icon into
 | Cover thumbnails | `~/.cache/musika/covers/thumbs/`      |
 | Artist images | `~/.cache/musika/artists/`               |
 | YouTube cache | `~/.cache/musika/streams/`               |
+| Radio stations | `~/.local/share/musika/radio/`           |
+| Visualiser assets | `~/.local/share/musika/milkdrop/`    |
+| WebKit typelibs (if fetched) | `~/.local/share/musika/webkit6/` |
 | API keys      | system keyring, or `~/.config/musika/secrets.json` (mode 0600) |
 
 ### Keyboard shortcuts
@@ -282,7 +320,33 @@ installs the desktop entry and copies the icon into
 | <kbd>Ctrl</kbd>+<kbd>→</kbd> / <kbd>←</kbd> | Next / previous track |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Rescan the library |
 | <kbd>Ctrl</kbd>+<kbd>M</kbd> | Mini player |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | Visualiser |
 | <kbd>F9</kbd> | Show / hide the sidebar |
+
+## The visualiser
+
+The **Visualiser** page is a real MilkDrop engine, not a procedural imitation.
+[Butterchurn](https://github.com/jberg/butterchurn) runs in a WebKitGTK 6
+`WebView`; Musika feeds it the GStreamer spectrum of whatever is playing,
+including radio and YouTube.
+
+- **395 presets** from the base, Extra, Extra2 and MD1 packs are bundled under
+  `data/milkdrop/` and installed with the app, so it works offline.
+- **The browser** opens from the list button in the visualiser's top bar. Every
+  preset has a rendered screenshot; the panel has **All** and **★ Favourites**
+  tabs, a filter field, and **Featured** and **Favourites** sections.
+- **Persistence.** The last preset is stored as `milkdrop_preset`; starred
+  presets live in `milkdrop_favourites`.
+- **Regenerate thumbnails** if you change the featured list:
+
+  ```bash
+  xvfb-run -a env PYTHONPATH=src python3 tools/shoot-milkdrop-previews.py
+  ```
+
+  `--featured` limits it to the curated set; `--force` re-renders existing files.
+
+Licensing and provenance for the engine, presets and logos are recorded in
+`data/milkdrop/CREDITS.md`.
 
 ## The assistant
 
@@ -400,6 +464,8 @@ musika                     launcher
 musika-cli                 JSON command line
 musika-mcp                 MCP stdio server
 data/style.css             GTK stylesheet
+data/milkdrop/             Butterchurn engine, 395 presets and thumbnails
+data/radio/                109-station catalogue and logos
 src/musika/
   app.py                   Adw.Application, startup and shutdown
   window.py                sidebar, navigation, player bar wiring
@@ -409,8 +475,10 @@ src/musika/
   library.py               DB + covers + scanner facade
   player.py                GStreamer player, queue, shuffle/repeat, streams
   covers.py                artwork loading, scaling and caching
+  palette.py               dominant colours and gradients from cover art
   models.py                dataclasses and GObject list items
   theme.py                 light/dark/system handling
+  radio.py                 station catalogue and live-stream tracks
   secrets.py               assistant API keys (keyring / 0600 fallback)
   mpris.py                 MPRIS v2 for media keys and desktop controls
   tray.py                  StatusNotifierItem + DBusMenu tray icon
@@ -420,11 +488,12 @@ src/musika/
   suggest.py               card payloads the assistant renders
   stream.py                YouTube search and audio caching via yt-dlp
   cli.py / mcp_server.py   automation front ends
-  views/                   albums, artists, songs, genres, playlists, search,
+  views/                   albums, radio, favourites, big grid, visualiser,
+                           artists, songs, genres, playlists, search,
                            assistant, AI providers
-  widgets/                 cover, album tile, track list, player bar,
-                           assistant cards
-tools/                     library maintenance scripts and screenshot helpers
+  widgets/                 cover, album tile, track list, player bar, seek bar,
+                           equalizer, assistant cards, stream dialog
+tools/                     library maintenance, screenshot and preview helpers
 data/icons/                app icon (SVG and rendered sizes)
 ```
 
@@ -435,14 +504,16 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 The suite covers the database, API payloads, scanner filtering, secrets, search
-typing, the assistant's card payloads and the yt-dlp parsing — no network and no
-display needed.
+typing, palette extraction, the seek bar, the visualiser bundle and preview
+mapping, the assistant's card payloads and the yt-dlp parsing — no network and
+no display needed.
 
 Useful environment variables when testing:
 
 - `MUSIKA_AUDIO_SINK=fakesink` — play through a silent sink for headless runs.
 - `MUSIKA_CONFIG_DIR`, `MUSIKA_DATA_DIR`, `MUSIKA_CACHE_DIR` — isolate the config,
   library and caches.
+- `MUSIKA_MILKDROP_DIR` — point the visualiser at a different asset folder.
 - `MUSIKA_SECRETS_FILE=1` — force the `0600` key file instead of the keyring.
 - `MUSIKA_DEBUG=1` — extra startup diagnostics.
 
@@ -456,6 +527,15 @@ Useful environment variables when testing:
   album needs a forced rescan and a cover-cache clear.
 - The first play of a YouTube track waits for the audio to be fetched — a second
   or two for a song, longer for a full-album upload.
+- The visualiser needs WebKitGTK 6. It works offline with the bundled engine and
+  presets, but importing your own `.milk` files is not implemented yet.
+- Visualiser thumbnails are generated on a development machine and shipped with
+  the app; they are not re-rendered on every install.
+
+## Version
+
+Musika **1.03**. The same version is reported in **About Musika** and in
+`pyproject.toml`.
 
 ## License
 

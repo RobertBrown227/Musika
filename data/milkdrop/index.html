@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Musika MilkDrop</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+    #stage { display: block; width: 100%; height: 100%; }
+    #presets {
+      position: fixed; top: 68px; right: 18px; bottom: 18px;
+      width: min(580px, calc(100vw - 36px));
+      display: none; flex-direction: column; z-index: 10;
+      color: #f4f7ff; font: 12px/1.35 system-ui, sans-serif;
+      background: rgba(4, 7, 18, 0.94); border: 1px solid rgba(255,255,255,.14);
+      border-radius: 14px; box-shadow: 0 18px 60px rgba(0,0,0,.55);
+      overflow: hidden; backdrop-filter: blur(12px);
+    }
+    #presets.open { display: flex; }
+    #presets .preset-head {
+      display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px;
+    }
+    #presets .preset-head strong { flex: 1; font-size: 14px; }
+    #presets .preset-head .preset-count {
+      color: rgba(255,255,255,.42); font-size: 11px;
+    }
+    #presets .preset-close {
+      border: 0; background: rgba(255,255,255,.08); color: #fff;
+      width: 26px; height: 26px; border-radius: 50%; cursor: pointer;
+    }
+    #presets input {
+      margin: 0 12px 8px; padding: 7px 10px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06);
+      color: #fff; outline: none; font: 12px system-ui, sans-serif;
+    }
+    #presets input::placeholder { color: rgba(255,255,255,.4); }
+    #presets .preset-tabs { display: flex; gap: 6px; padding: 0 12px 8px; }
+    #presets .preset-tab {
+      border: 1px solid rgba(255,255,255,.14);
+      background: rgba(255,255,255,.05); color: rgba(255,255,255,.75);
+      border-radius: 999px; padding: 4px 11px;
+      font: 11px system-ui, sans-serif; cursor: pointer;
+    }
+    #presets .preset-tab.active {
+      background: rgba(56,217,255,.18);
+      border-color: rgba(56,217,255,.5); color: #c8f6ff; font-weight: 600;
+    }
+    #presets .preset-list { overflow: auto; padding: 2px 6px 10px; }
+    #presets .preset-empty {
+      padding: 18px 10px; color: rgba(255,255,255,.45); text-align: center;
+    }
+    #presets .preset-section-title {
+      padding: 10px 10px 6px; color: rgba(255,255,255,.42);
+      font-size: 10px; font-weight: 700; letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    #presets .preset-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+      gap: 10px; padding: 2px 10px 6px;
+    }
+    #presets .preset-card { position: relative; min-width: 0; }
+    #presets .preset-pick {
+      display: block; width: 100%; border: 0; background: transparent;
+      padding: 0; cursor: pointer; text-align: left; font: inherit;
+      color: rgba(255,255,255,.8);
+    }
+    #presets .preset-pick img {
+      width: 100%; aspect-ratio: 16 / 9; object-fit: cover;
+      display: block; border-radius: 8px; background: #0b1020;
+      border: 1px solid rgba(255,255,255,.10);
+    }
+    #presets .preset-pick span {
+      display: block; margin-top: 4px; overflow: hidden; font-size: 11px;
+      line-height: 1.3; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #presets .preset-card:hover .preset-pick span { color: #8ef0ff; }
+    #presets .preset-card.active .preset-pick img {
+      border-color: #38d9ff;
+      box-shadow: 0 0 0 1px rgba(56,217,255,.45);
+    }
+    #presets .preset-card.active .preset-pick span { color: #8ef0ff; }
+    #presets .preset-star {
+      position: absolute; top: 5px; right: 5px; width: 24px; height: 24px;
+      padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+      font: 13px/1 system-ui, sans-serif; color: #fff;
+      background: rgba(4,7,18,.62); opacity: 0;
+      transition: opacity .12s ease, color .12s ease;
+    }
+    #presets .preset-card:hover .preset-star,
+    #presets .preset-card.is-favourite .preset-star { opacity: 1; }
+    #presets .preset-card.is-favourite .preset-star { color: #ffd257; }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <script src="butterchurn.min.js"></script>
+  <script src="butterchurnExtraImages.min.js"></script>
+  <script src="butterchurnPresets.min.js"></script>
+  <script src="butterchurnPresetsExtra.min.js"></script>
+  <script src="butterchurnPresetsExtra2.min.js"></script>
+  <script src="butterchurnPresetsMD1.min.js"></script>
+  <script src="previews.js"></script>
+  <script>
+  (function () {
+    "use strict";
+    const canvas = document.getElementById("stage");
+    const packs = [
+      window.butterchurnPresets,
+      window.butterchurnPresetsExtra,
+      window.butterchurnPresetsExtra2,
+      window.butterchurnPresetsMD1,
+    ];
+    const presets = {};
+    for (const pack of packs) {
+      if (!pack) continue;
+      const source =
+        (pack.getPresets && pack.getPresets()) ||
+        (pack.default && pack.default.getPresets && pack.default.getPresets());
+      if (source) Object.assign(presets, source);
+    }
+    const names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+    const featured = [
+      "Flexi + Martin - astral projection",
+      "Flexi + Martin - dive",
+      "Flexi + Martin - tunnel of supraschismatika",
+      "Flexi - mindblob 2.0",
+      "Flexi + Geiss - Tokamak mindblob 2.0",
+      "Aderrasi - Airhandler (Last Breath - Calm)",
+      "Aderrasi - Potion of Spirits",
+      "Geiss - Reaction Diffusion 2",
+      "_Geiss - Brain Zoom 3 (Color Emboss Mix)",
+      "Rovastar + Geiss - Hurricane Nightmare",
+      "_Krash + Eo.S. - Photographic Sentinel",
+      "TonyMilkdrop - Magellan's Nebula [Flexi - fancy + $this shall not retain]",
+      "Zylot - In death there is life (Geiss Layered Mix)",
+      "Martin - disco mix 3 -fast",
+    ].filter((name) => names.includes(name));
+    const previews = window.milkdropPreviews || {};
+    const sampleCount = 1024;
+    let visualizer = null;
+    let audioContext = null;
+    let presetIndex = -1;
+    let levels = [];
+    let smoothed = new Array(48).fill(0);
+    let phase = 0;
+    let running = true;
+    let playing = true;
+    let frameHandle = 0;
+    let lastTime = 0;
+    let lastRender = 0;
+    let lastSizeCheck = 0;
+    let lastWidth = 0;
+    let lastHeight = 0;
+    const frameInterval = 1000 / 60;
+    const levelGain = 1.8;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+
+    function post(message) {
+      try {
+        window.webkit.messageHandlers.musika.postMessage(message);
+      } catch (_error) {
+        /* Running outside WebKit (debug page) is fine. */
+      }
+    }
+
+    let presetPanel = null;
+    let presetSearch = null;
+    let presetList = null;
+    let presetTab = "all";
+    const favourites = new Set();
+
+    function buildPresetPanel() {
+      presetPanel = document.createElement("div");
+      presetPanel.id = "presets";
+      presetPanel.innerHTML =
+        '<div class="preset-head"><strong>Visualisers</strong>' +
+        '<span class="preset-count"></span>' +
+        '<button class="preset-close" title="Close">×</button></div>' +
+        '<input type="search" placeholder="Search visualisers…">' +
+        '<div class="preset-tabs">' +
+        '<button type="button" class="preset-tab active" data-tab="all">All</button>' +
+        '<button type="button" class="preset-tab" data-tab="favourites">★ Favourites</button>' +
+        "</div>" +
+        '<div class="preset-list"></div>';
+      document.body.appendChild(presetPanel);
+      presetSearch = presetPanel.querySelector("input");
+      presetList = presetPanel.querySelector(".preset-list");
+      presetPanel.querySelector(".preset-count").textContent =
+        names.length + " presets";
+      presetPanel.querySelector(".preset-close").addEventListener("click", function () {
+        presetPanel.classList.remove("open");
+      });
+      presetSearch.addEventListener("input", function () {
+        renderPresetList(presetSearch.value);
+      });
+      presetPanel.querySelectorAll(".preset-tab").forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          presetTab = tab.dataset.tab;
+          presetPanel.querySelectorAll(".preset-tab").forEach(function (other) {
+            other.classList.toggle("active", other === tab);
+          });
+          renderPresetList(presetSearch.value);
+        });
+      });
+      renderPresetList("");
+    }
+
+    function presetCard(name, index) {
+      const card = document.createElement("div");
+      card.className = "preset-card";
+      card.dataset.index = String(index);
+      card.title = name;
+      if (index === presetIndex) card.classList.add("active");
+      const isFavourite = favourites.has(name);
+      if (isFavourite) card.classList.add("is-favourite");
+
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "preset-pick";
+      if (previews[name]) {
+        const image = document.createElement("img");
+        image.src = previews[name];
+        image.alt = "";
+        image.loading = "lazy";
+        pick.appendChild(image);
+      }
+      const label = document.createElement("span");
+      label.textContent = name;
+      pick.appendChild(label);
+      pick.addEventListener("click", function () {
+        load(index);
+        presetPanel.classList.remove("open");
+      });
+      card.appendChild(pick);
+
+      const star = document.createElement("button");
+      star.type = "button";
+      star.className = "preset-star";
+      star.textContent = "★";
+      star.title = isFavourite ? "Remove from favourites" : "Add to favourites";
+      star.setAttribute("aria-pressed", isFavourite ? "true" : "false");
+      star.addEventListener("click", function (event) {
+        event.stopPropagation();
+        toggleFavourite(name);
+      });
+      card.appendChild(star);
+      return card;
+    }
+
+    function updateFavouriteCard(name) {
+      if (!presetPanel) return;
+      const on = favourites.has(name);
+      presetPanel.querySelectorAll(".preset-card").forEach(function (card) {
+        if (names[Number(card.dataset.index)] !== name) return;
+        card.classList.toggle("is-favourite", on);
+        const star = card.querySelector(".preset-star");
+        if (!star) return;
+        star.title = on ? "Remove from favourites" : "Add to favourites";
+        star.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+
+    function toggleFavourite(name) {
+      const on = !favourites.has(name);
+      if (on) favourites.add(name);
+      else favourites.delete(name);
+      post({ type: "favourite", name: name, favourite: on });
+      updateFavouriteCard(name);
+      if (presetTab === "favourites") renderPresetList(presetSearch.value);
+    }
+
+    function renderPresetList(filter) {
+      if (!presetPanel || !presetList) return;
+      const needle = (filter || "").trim().toLowerCase();
+      const scroll = presetList.scrollTop;
+      presetList.textContent = "";
+
+      const matched = [];
+      names.forEach(function (name, index) {
+        if (needle && !name.toLowerCase().includes(needle)) return;
+        if (presetTab === "favourites" && !favourites.has(name)) return;
+        matched.push(index);
+      });
+
+      const fragment = document.createDocumentFragment();
+      const addSection = function (title, indexes) {
+        if (!indexes.length) return;
+        const heading = document.createElement("div");
+        heading.className = "preset-section-title";
+        heading.textContent = title;
+        fragment.appendChild(heading);
+        const grid = document.createElement("div");
+        grid.className = "preset-grid";
+        indexes.forEach(function (index) {
+          grid.appendChild(presetCard(names[index], index));
+        });
+        fragment.appendChild(grid);
+      };
+
+      if (presetTab === "favourites") {
+        addSection("Favourites", matched);
+      } else if (needle) {
+        addSection("Results", matched);
+      } else {
+        const featuredSet = new Set(featured);
+        if (favourites.size) {
+          addSection(
+            "Favourites",
+            matched.filter(function (index) {
+              return favourites.has(names[index]);
+            })
+          );
+        }
+        addSection(
+          "Featured",
+          matched.filter(function (index) {
+            return featuredSet.has(names[index]);
+          })
+        );
+        addSection(
+          "All visualisers",
+          matched.filter(function (index) {
+            return !featuredSet.has(names[index]);
+          })
+        );
+      }
+
+      if (!matched.length) {
+        const empty = document.createElement("div");
+        empty.className = "preset-empty";
+        empty.textContent =
+          presetTab === "favourites" && !needle
+            ? "No favourites yet — tap the star on any visualiser."
+            : "No matching visualisers";
+        fragment.appendChild(empty);
+      }
+      presetList.appendChild(fragment);
+      presetList.scrollTop = scroll;
+    }
+
+    function updateActivePreset() {
+      if (!presetPanel) return;
+      presetPanel.querySelectorAll(".preset-card").forEach(function (card) {
+        card.classList.toggle(
+          "active",
+          Number(card.dataset.index) === presetIndex
+        );
+      });
+    }
+
+    function makeWave(t) {
+      const wave = new Uint8Array(sampleCount);
+      const count = smoothed.length;
+      for (let i = 0; i < count; i++) {
+        const target = levels.length ? (levels[i] || 0) : 0;
+        smoothed[i] += (target - smoothed[i]) * 0.32;
+      }
+      let bass = 0, mid = 0, treble = 0;
+      for (let i = 0; i < Math.min(8, count); i++) bass += smoothed[i];
+      for (let i = 8; i < Math.min(26, count); i++) mid += smoothed[i];
+      for (let i = 26; i < count; i++) treble += smoothed[i];
+      bass = (bass / 8) * levelGain;
+      mid = (mid / 18) * levelGain;
+      treble = (treble / 22) * levelGain;
+      for (let i = 0; i < sampleCount; i++) {
+        const x = i / sampleCount;
+        const value =
+          bass * 0.90 * Math.sin(2 * Math.PI * 2 * x + phase * 1.7) +
+          mid * 0.55 * Math.sin(2 * Math.PI * 9 * x + phase * 2.3) +
+          treble * 0.65 * Math.sin(2 * Math.PI * 140 * x + phase * 3.1);
+        wave[i] = Math.max(0, Math.min(255, 128 + value * 88));
+      }
+      return wave;
+    }
+
+    function syncSize() {
+      if (!visualizer) return;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (width > 0 && height > 0 && (width !== lastWidth || height !== lastHeight)) {
+        // A canvas defaults to 300x150; if we do not set the backing store it
+        // gets stretched by CSS and the whole preset looks zoomed in.
+        canvas.width = Math.round(width * pixelRatio);
+        canvas.height = Math.round(height * pixelRatio);
+        visualizer.setRendererSize(width, height, { pixelRatio: pixelRatio });
+        lastWidth = width;
+        lastHeight = height;
+      }
+    }
+
+    function frame(now) {
+      if (!running || !playing) {
+        frameHandle = 0;
+        return;
+      }
+      if (now - lastRender < frameInterval) {
+        frameHandle = requestAnimationFrame(frame);
+        return;
+      }
+      lastRender = now;
+      if (now - lastSizeCheck > 500) {
+        lastSizeCheck = now;
+        syncSize();
+      }
+      if (!lastTime) lastTime = now;
+      const delta = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      phase += delta;
+      if (visualizer) {
+        const wave = makeWave(phase);
+        visualizer.render({
+          audioLevels: {
+            timeByteArray: wave,
+            timeByteArrayL: wave,
+            timeByteArrayR: wave,
+          },
+          elapsedTime: now / 1000,
+        });
+      }
+      frameHandle = requestAnimationFrame(frame);
+    }
+
+    function load(index, blend) {
+      if (!visualizer || !names.length) return;
+      presetIndex = (index + names.length) % names.length;
+      const name = names[presetIndex];
+      try {
+        visualizer.loadPreset(presets[name], blend === undefined ? 3.0 : blend);
+        updateActivePreset();
+        post({ type: "preset", name: name, index: presetIndex, total: names.length });
+      } catch (error) {
+        post({ type: "error", message: String(error) });
+      }
+    }
+
+    window.setSpectrum = function (values) { levels = values || []; };
+    window.setPlaying = function (on) {
+      playing = !!on;
+      if (!playing) {
+        levels = [];
+        frameHandle = 0;
+        return;
+      }
+      if (running && !frameHandle) {
+        lastTime = 0;
+        lastRender = 0;
+        frameHandle = requestAnimationFrame(frame);
+      }
+    };
+    window.setRunning = function (on) {
+      running = !!on;
+      if (running && playing && !frameHandle) {
+        lastTime = 0;
+        lastRender = 0;
+        frameHandle = requestAnimationFrame(frame);
+      }
+    };
+    window.nextPreset = function () { load(presetIndex + 1); };
+    window.prevPreset = function () { load(presetIndex - 1); };
+    window.randomPreset = function () {
+      load(Math.floor(Math.random() * names.length));
+    };
+    window.loadNamedPreset = function (name) {
+      const index = names.indexOf(name);
+      if (index >= 0) load(index);
+    };
+    window.presetCount = function () { return names.length; };
+    window.setFavourites = function (list) {
+      favourites.clear();
+      (Array.isArray(list) ? list : []).forEach(function (name) {
+        if (names.indexOf(name) >= 0) favourites.add(name);
+      });
+      if (presetPanel) renderPresetList(presetSearch ? presetSearch.value : "");
+    };
+    window.allPresetNames = function () { return names.slice(); };
+    window.featuredNames = function () { return featured.slice(); };
+    window.previewPreset = function (name) {
+      const index = names.indexOf(name);
+      if (index >= 0) load(index, 0.05);
+    };
+    window.snapshot = function () {
+      if (!visualizer) return "";
+      const wave = makeWave(phase);
+      visualizer.render({
+        audioLevels: {
+          timeByteArray: wave,
+          timeByteArrayL: wave,
+          timeByteArrayR: wave,
+        },
+        elapsedTime: performance.now() / 1000,
+      });
+      return stage.toDataURL("image/jpeg", 0.84);
+    };
+    window.togglePresets = function () {
+      if (!presetPanel) return;
+      const open = !presetPanel.classList.contains("open");
+      presetPanel.classList.toggle("open", open);
+      if (open) {
+        renderPresetList(presetSearch.value);
+        setTimeout(function () { presetSearch.focus(); }, 30);
+      }
+    };
+    window.showPresetList = function () {
+      if (presetPanel) {
+        presetPanel.classList.add("open");
+        renderPresetList(presetSearch.value);
+      }
+    };
+
+    buildPresetPanel();
+
+    try {
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      const butter =
+        (window.butterchurn && (window.butterchurn.default || window.butterchurn)) || null;
+      if (!butter || !butter.createVisualizer) {
+        throw new Error("Butterchurn failed to load");
+      }
+      const initialWidth = canvas.clientWidth || 1280;
+      const initialHeight = canvas.clientHeight || 800;
+      canvas.width = Math.round(initialWidth * pixelRatio);
+      canvas.height = Math.round(initialHeight * pixelRatio);
+      visualizer = butter.createVisualizer(audioContext, canvas, {
+        width: initialWidth,
+        height: initialHeight,
+        pixelRatio: pixelRatio,
+      });
+      const extra =
+        (window.butterchurnExtraImages &&
+          (window.butterchurnExtraImages.default || window.butterchurnExtraImages)) ||
+        null;
+      if (extra && extra.getImages) {
+        visualizer.loadExtraImages(extra.getImages());
+      }
+      syncSize();
+      if (names.length) load(Math.floor(Math.random() * names.length));
+      frameHandle = requestAnimationFrame(frame);
+      post({ type: "ready", presets: names.length, webgl: true });
+    } catch (error) {
+      post({ type: "error", message: String((error && error.message) || error) });
+    }
+
+    window.addEventListener("resize", syncSize);
+  })();
+  </script>
+</body>
+</html>

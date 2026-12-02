@@ -14,10 +14,13 @@ from typing import Optional
 RGB = tuple[float, float, float]
 
 
-def dominant_color(pixbuf) -> Optional[RGB]:
-    """Return the most characterful colour in a GdkPixbuf, or None."""
-    if pixbuf is None:
-        return None
+def _sample(pixbuf):
+    """Group the artwork's mid-tone pixels into weighted colour buckets.
+
+    Returns ``(buckets, neutral)`` where each bucket holds
+    ``[weight, weighted_r, weighted_g, weighted_b]`` and ``neutral`` accumulates
+    the unsaturated pixels so a greyscale cover still has a tone to offer.
+    """
     try:
         width = pixbuf.get_width()
         height = pixbuf.get_height()
@@ -68,6 +71,18 @@ def dominant_color(pixbuf) -> Optional[RGB]:
                 bucket[2] += weight * g
                 bucket[3] += weight * b
 
+    return buckets, neutral
+
+
+def dominant_color(pixbuf) -> Optional[RGB]:
+    """Return the most characterful colour in a GdkPixbuf, or None."""
+    if pixbuf is None:
+        return None
+    sampled = _sample(pixbuf)
+    if sampled is None:
+        return None
+    buckets, neutral = sampled
+
     if buckets:
         weight, r, g, b = max(buckets.values(), key=lambda item: item[0])
         return (r / weight / 255.0, g / weight / 255.0, b / weight / 255.0)
@@ -80,6 +95,62 @@ def dominant_color(pixbuf) -> Optional[RGB]:
         if 0.2 < value < 0.8:
             return (r / count / 255.0, g / count / 255.0, b / count / 255.0)
     return None
+
+
+def _hue_distance(first: float, second: float) -> float:
+    distance = abs(first - second) % 1.0
+    return min(distance, 1.0 - distance)
+
+
+def _vivid(rgb: RGB) -> RGB:
+    """Lift a sampled colour into the band that reads as a control tint."""
+    hue, saturation, value = colorsys.rgb_to_hsv(*rgb)
+    value = min(0.92, max(0.70, value))
+    saturation = min(0.90, max(0.55, saturation))
+    return colorsys.hsv_to_rgb(hue, saturation, value)
+
+
+def gradient_colors(pixbuf) -> Optional[tuple[RGB, RGB]]:
+    """Two artwork hues for the transport gradient, or None.
+
+    The dominant hue is paired with the most distant hue still well represented
+    in the cover, so the gradient belongs to the artwork. Covers with no usable
+    hue return None and the caller keeps the brand cyan/magenta pair.
+    """
+    if pixbuf is None:
+        return None
+    sampled = _sample(pixbuf)
+    if sampled is None:
+        return None
+    buckets, _neutral = sampled
+    if not buckets:
+        return None
+
+    ranked = sorted(buckets.values(), key=lambda item: item[0], reverse=True)
+    weight, r, g, b = ranked[0]
+    primary = (r / weight / 255.0, g / weight / 255.0, b / weight / 255.0)
+    hue, saturation, _value = colorsys.rgb_to_hsv(*primary)
+    if saturation < 0.10:
+        return None
+
+    secondary: Optional[RGB] = None
+    best_distance = 0.0
+    for bucket in ranked[1:]:
+        weight, r, g, b = bucket
+        candidate = (r / weight / 255.0, g / weight / 255.0, b / weight / 255.0)
+        candidate_hue, candidate_saturation, _ = colorsys.rgb_to_hsv(*candidate)
+        if candidate_saturation < 0.15:
+            continue
+        distance = _hue_distance(hue, candidate_hue)
+        if distance > best_distance:
+            best_distance = distance
+            secondary = candidate
+
+    if secondary is None or best_distance < 0.08:
+        # One-hue cover: walk to a neighbouring hue so the bar still shades.
+        secondary = colorsys.hsv_to_rgb((hue + 0.09) % 1.0, saturation, 1.0)
+
+    return (_vivid(primary), _vivid(secondary))
 
 
 def theme_color(rgb: RGB, dark: bool) -> tuple[float, float, float, float]:
@@ -101,3 +172,43 @@ def theme_color(rgb: RGB, dark: bool) -> tuple[float, float, float, float]:
 
     r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
     return (r, g, b, alpha)
+
+
+def hex_color(rgb: RGB) -> str:
+    """Format an 0..1 RGB triple as a GTK CSS ``#rrggbb`` string."""
+    return "#%02x%02x%02x" % tuple(
+        max(0, min(255, round(channel * 255.0))) for channel in rgb
+    )
+
+
+def _luminance(rgb: RGB) -> float:
+    def linear(channel: float) -> float:
+        return (
+            channel / 12.92
+            if channel <= 0.04045
+            else ((channel + 0.055) / 1.055) ** 2.4
+        )
+
+    r, g, b = (linear(max(0.0, min(1.0, channel))) for channel in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(first: float, second: float) -> float:
+    lighter, darker = max(first, second), min(first, second)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def readable_ink(*colors: RGB) -> str:
+    """Return white or near-black, whichever reads best on every colour given.
+
+    Artwork tints are pushed to a vivid band, so a fixed white icon can vanish
+    on a bright yellow or green gradient. Checking each colour and keeping the
+    worst case keeps the transport icon legible on any cover.
+    """
+    if not colors:
+        return "#ffffff"
+    white, dark = 1.0, _luminance((0.043, 0.063, 0.125))
+    backgrounds = [_luminance(color) for color in colors]
+    white_worst = min(_contrast(white, value) for value in backgrounds)
+    dark_worst = min(_contrast(dark, value) for value in backgrounds)
+    return "#ffffff" if white_worst >= dark_worst else "#0b1020"

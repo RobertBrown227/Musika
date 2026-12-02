@@ -37,6 +37,7 @@ class Player(GObject.Object):
         "repeat-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "loading-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
         "equalizer-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "spectrum": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -52,6 +53,10 @@ class Player(GObject.Object):
         self._eq_enabled = bool(equalizer_enabled)
         self._eq_element = None
         self._eq_available = False
+        self._filter = None
+        self._spectrum = None
+        self._spectrum_available = False
+        self._spectrum_enabled = False
         self._queue: list[Track] = []
         self._pos = -1
         self._history: list[int] = []
@@ -489,21 +494,66 @@ class Player(GObject.Object):
     def _setup_equalizer(self) -> None:
         if self._playbin.find_property("audio-filter") is None:
             return
-        element = Gst.ElementFactory.make("equalizer-10bands", "musika-eq")
-        if element is None:
+        conv_in = Gst.ElementFactory.make("audioconvert", "musika-eq-in")
+        conv_out = Gst.ElementFactory.make("audioconvert", "musika-eq-out")
+        equalizer = Gst.ElementFactory.make("equalizer-10bands", "musika-eq")
+        spectrum = Gst.ElementFactory.make("spectrum", "musika-spectrum")
+        if conv_in is None or conv_out is None:
             return
-        self._eq_element = element
-        self._eq_available = True
+        if equalizer is None and spectrum is None:
+            return
+
+        chain = [conv_in]
+        if equalizer is not None:
+            self._eq_element = equalizer
+            self._eq_available = True
+            chain.append(equalizer)
+        if spectrum is not None:
+            self._spectrum = spectrum
+            self._spectrum_available = True
+            spectrum.set_property("bands", 48)
+            spectrum.set_property("threshold", -80.0)
+            spectrum.set_property("interval", 50 * Gst.MSECOND)
+            spectrum.set_property("post-messages", False)
+            spectrum.set_property("multi-channel", False)
+            chain.append(spectrum)
+        chain.append(conv_out)
+
+        audio_filter = Gst.Bin.new("musika-audio-filter")
+        for element in chain:
+            audio_filter.add(element)
+        for first, second in zip(chain, chain[1:]):
+            first.link(second)
+        audio_filter.add_pad(
+            Gst.GhostPad.new("sink", conv_in.get_static_pad("sink"))
+        )
+        audio_filter.add_pad(
+            Gst.GhostPad.new("src", conv_out.get_static_pad("src"))
+        )
+        self._filter = audio_filter
         self._apply_eq_bands()
         self._apply_equalizer()
 
-    def _apply_equalizer(self) -> None:
-        if self._eq_element is None:
+    def set_spectrum_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled) and self._spectrum_available
+        if enabled == self._spectrum_enabled:
             return
-        # None removes the filter entirely, so a disabled EQ costs no DSP.
-        self._playbin.set_property(
-            "audio-filter", self._eq_element if self._eq_enabled else None
-        )
+        self._spectrum_enabled = enabled
+        if self._spectrum is not None:
+            self._spectrum.set_property("post-messages", enabled)
+        self._apply_equalizer()
+
+    @property
+    def spectrum_available(self) -> bool:
+        return self._spectrum_available
+
+    def _apply_equalizer(self) -> None:
+        if self._filter is None:
+            return
+        # Audio only passes through the filter chain when the EQ or the
+        # visualizer is actually in use; otherwise playbin bypasses it.
+        active = self._eq_enabled or self._spectrum_enabled
+        self._playbin.set_property("audio-filter", self._filter if active else None)
 
     def _apply_eq_bands(self) -> None:
         element = self._eq_element
@@ -575,6 +625,16 @@ class Player(GObject.Object):
             if message.src == self._playbin:
                 _old, new, _pending = message.parse_state_changed()
                 self._set_playing(new == Gst.State.PLAYING)
+        elif message.type == Gst.MessageType.ELEMENT:
+            structure = message.get_structure()
+            if structure is not None and structure.get_name() == "spectrum":
+                ok, values = structure.get_list("magnitude")
+                if ok:
+                    try:
+                        levels = [float(values.get_nth(i)) for i in range(values.n_values)]
+                    except (TypeError, ValueError):
+                        return
+                    self.emit("spectrum", levels)
 
     def _handle_eos(self) -> bool:
         self.next(user=False)

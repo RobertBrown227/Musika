@@ -13,6 +13,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import GLib, Gtk, Pango
 
 from ..models import format_duration
+from ..palette import gradient_colors, hex_color, readable_ink
 from .cover import Cover
 from .rating import FavoriteButton, StarRating
 from .seek_bar import CYAN, MAGENTA, SeekBar, _rounded
@@ -27,6 +28,7 @@ class PlayingBars(Gtk.DrawingArea):
         super().__init__()
         self._active = False
         self._playing = False
+        self._colors = (CYAN, MAGENTA)
         self._phase = 0.0
         self._last_frame = 0.0
         self._source = 0
@@ -42,6 +44,13 @@ class PlayingBars(Gtk.DrawingArea):
         self._active = active
         if not active:
             self.set_playing(False)
+        self.queue_draw()
+
+    def set_colors(self, colors) -> None:
+        colors = colors or (CYAN, MAGENTA)
+        if colors == self._colors:
+            return
+        self._colors = colors
         self.queue_draw()
 
     def set_playing(self, playing: bool) -> None:
@@ -83,8 +92,8 @@ class PlayingBars(Gtk.DrawingArea):
             )
         alpha = 0.95 if self._playing else 0.45
         gradient = cairo.LinearGradient(0, 0, width, height)
-        gradient.add_color_stop_rgba(0.0, *CYAN, alpha)
-        gradient.add_color_stop_rgba(1.0, *MAGENTA, alpha)
+        gradient.add_color_stop_rgba(0.0, *self._colors[0], alpha)
+        gradient.add_color_stop_rgba(1.0, *self._colors[1], alpha)
         context.set_source(gradient)
         for index, level in enumerate(levels):
             bar_height = max(3.0, height * level)
@@ -106,6 +115,7 @@ class PlayerBar(Gtk.Box):
         self._duration = 0.0
         self._scrubbing = False
         self._save_sources: dict[str, int] = {}
+        self._art_colors = None
 
         self.add_css_class("player-bar")
         self.set_margin_top(4)
@@ -237,6 +247,13 @@ class PlayerBar(Gtk.Box):
         self.play_icon = self._image("media-playback-start-symbolic", 16)
         self.play_button.set_child(self.play_icon)
         self.play_button.connect("clicked", lambda _b: self.player.toggle())
+
+        # Per-track tint for the circular button. A widget-level provider keeps
+        # the artwork colour out of the shared stylesheet and out of other apps.
+        self._play_tint = Gtk.CssProvider()
+        self.play_button.get_style_context().add_provider(
+            self._play_tint, Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
 
         self.next_button = self._icon_button("media-skip-forward-symbolic", "Next")
         self.next_button.connect("clicked", lambda _b: self.player.next())
@@ -465,10 +482,12 @@ class PlayerBar(Gtk.Box):
             self.playing_bars.set_active(False)
             self.playing_bars.set_playing(False)
             self.play_button.remove_css_class("playing")
+            self._sync_art_colours(None)
             return
         self.title.set_text(track.title or "Untitled")
         self.artist.set_text(track.artist or "")
         self.cover.set_art(track.art_path)
+        self._sync_art_colours(track.art_path)
         if track.is_radio:
             self._duration = 0.0
             self.total.set_text(track.artist or "Radio")
@@ -495,6 +514,51 @@ class PlayerBar(Gtk.Box):
         self.rating.set_sensitive(not track.is_stream)
         self._syncing_marks = False
         self._refresh_queue()
+
+    def _sync_art_colours(self, art_path) -> None:
+        """Tint the scrub bar, level bars and transport button from the cover."""
+        pixbuf = None
+        if art_path:
+            try:
+                pixbuf = self.library.covers.pixbuf(art_path, 64)
+            except Exception:
+                pixbuf = None
+        colors = gradient_colors(pixbuf)
+        if colors == self._art_colors:
+            return
+        self._art_colors = colors
+        self.seek.set_colors(colors)
+        self.playing_bars.set_colors(colors)
+        if colors is None:
+            self._apply_play_css("")
+            return
+        first, second = colors
+        ink = readable_ink(first, second)
+        start, end = hex_color(first), hex_color(second)
+        self._apply_play_css(
+            "button.transport-play {\n"
+            f"  background-color: {start};\n"
+            f"  color: {ink};\n"
+            f"  box-shadow: 0 3px 12px alpha({start}, 0.30);\n"
+            "}\n"
+            "button.transport-play:hover {\n"
+            f"  box-shadow: 0 5px 20px alpha({start}, 0.42);\n"
+            "}\n"
+            "button.transport-play.playing {\n"
+            f"  background-image: linear-gradient(135deg, {start}, {end});\n"
+            f"  color: {ink};\n"
+            f"  box-shadow: 0 3px 16px alpha({end}, 0.35);\n"
+            "}\n"
+            "button.transport-play.playing:hover {\n"
+            f"  box-shadow: 0 5px 22px alpha({end}, 0.46);\n"
+            "}\n"
+        )
+
+    def _apply_play_css(self, css: str) -> None:
+        try:
+            self._play_tint.load_from_string(css)
+        except Exception:
+            pass
 
     def _on_position_changed(self, _player, position: float, duration: float) -> None:
         current = self.player.current

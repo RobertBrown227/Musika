@@ -9,7 +9,13 @@ import gi
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf
 
-from musika.palette import dominant_color, theme_color
+from musika.palette import (
+    dominant_color,
+    gradient_colors,
+    hex_color,
+    readable_ink,
+    theme_color,
+)
 
 
 def pixbuf(colors: list[tuple[int, int, int]], width: int = 8, height: int = 8):
@@ -54,6 +60,28 @@ class PaletteTest(unittest.TestCase):
 
     def test_none_pixbuf_is_safe(self):
         self.assertIsNone(dominant_color(None))
+
+
+class GradientTest(unittest.TestCase):
+    def test_two_hue_cover_returns_two_distinct_colours(self):
+        cover = pixbuf([(200, 30, 30)] * 100 + [(30, 60, 200)] * 100)
+        colors = gradient_colors(cover)
+        self.assertIsNotNone(colors)
+        first, second = colors
+        self.assertNotEqual(first, second)
+        # Both stops stay in the vivid band used for controls.
+        for rgb in (first, second):
+            self.assertTrue(all(0.0 <= channel <= 1.0 for channel in rgb))
+
+    def test_grey_cover_has_no_gradient(self):
+        self.assertIsNone(gradient_colors(pixbuf([(120, 120, 120)])))
+
+    def test_hex_color_formats_css(self):
+        self.assertEqual(hex_color((1.0, 0.0, 0.5)), "#ff0080")
+
+    def test_ink_follows_contrast(self):
+        self.assertEqual(readable_ink((0.02, 0.03, 0.15)), "#ffffff")
+        self.assertEqual(readable_ink((1.0, 0.85, 0.1)), "#0b1020")
 
 
 if __name__ == "__main__":

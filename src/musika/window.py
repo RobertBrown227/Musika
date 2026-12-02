@@ -29,6 +29,7 @@ from .views.playlists import PlaylistPage, PlaylistsView
 from .views.radio import RadioView
 from .views.search import SearchView
 from .views.songs import SongsView
+from .views.visualizer import MilkdropView
 from .views.common import available_icon, icon_text_button
 from .widgets.player_bar import PlayerBar
 
@@ -37,6 +38,7 @@ NAV_ITEMS = (
     ("radio", "Radio", "audio-radio-symbolic"),
     ("favourites", "Favourites", "emblem-favorite-symbolic"),
     ("biggrid", "Big Grid", "view-app-grid-symbolic"),
+    ("visualizer", "Visualiser", "view-media-visualization-symbolic"),
     ("compilations", "Compilations", "media-optical-symbolic"),
     ("songs", "Songs", "audio-x-generic-symbolic"),
     ("artists", "Artists", "avatar-default-symbolic"),
@@ -98,6 +100,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "equalizer": self.open_equalizer,
             "ai-providers": self.open_providers,
             "mini-player": self.toggle_mini_player,
+            "visualizer": lambda: self.show_view("visualizer"),
             "quit-app": self.quit_app,
         }
         for name, handler in handlers.items():
@@ -133,6 +136,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle-play", ["<Control>p"])
             app.set_accels_for_action("win.toggle-sidebar", ["F9"])
             app.set_accels_for_action("win.mini-player", ["<Control>m"])
+            app.set_accels_for_action("win.visualizer", ["<Control><Shift>v"])
             app.set_accels_for_action("win.next", ["<Control>Right"])
             app.set_accels_for_action("win.previous", ["<Control>Left"])
 
@@ -211,6 +215,7 @@ class MusikaWindow(Adw.ApplicationWindow):
 
         view_section = Gio.Menu()
         view_section.append("Toggle Sidebar", "win.toggle-sidebar")
+        view_section.append("Visualiser", "win.visualizer")
         view_section.append("Mini Player", "win.mini-player")
         view_section.append("Minimize to Tray", "win.close-to-tray")
         appearance = Gio.Menu()
@@ -350,6 +355,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "albums": lambda: AlbumsView(self, self.library, self.player),
             "radio": lambda: RadioView(self, self.library, self.player),
             "biggrid": lambda: BigGridView(self, self.library, self.player),
+            "visualizer": lambda: MilkdropView(self, self.library, self.player),
             "favourites": lambda: FavouritesView(self, self.library, self.player),
             "compilations": lambda: AlbumsView(
                 self,
@@ -396,8 +402,8 @@ class MusikaWindow(Adw.ApplicationWindow):
     # -------------------------------------------------------------------- views
 
     def show_view(self, name: str) -> None:
-        if name not in ("albums", "radio", "biggrid", "favourites", "compilations",
-                        "songs", "artists", "genres", "playlists"):
+        if name not in ("albums", "radio", "biggrid", "visualizer", "favourites",
+                        "compilations", "songs", "artists", "genres", "playlists"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
