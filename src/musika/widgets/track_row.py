@@ -34,6 +34,14 @@ class TrackRow(Gtk.Box):
         self.set_margin_start(8)
         self.set_margin_end(8)
 
+        self.check = Gtk.CheckButton()
+        self.check.set_visible(False)
+        self.check.set_tooltip_text("Select")
+        self.check.connect("toggled", self._on_check_toggled)
+        self.append(self.check)
+        self._check_cb = None
+        self._checking = False
+
         self.number = Gtk.Label(label="")
         self.number.set_size_request(26, -1)
         self.number.set_xalign(1.0)
@@ -83,6 +91,13 @@ class TrackRow(Gtk.Box):
         self.rating_icon.set_visible(False)
         self.append(self.rating_icon)
 
+        self.plays_label = Gtk.Label(label="")
+        self.plays_label.add_css_class("dim-label")
+        self.plays_label.add_css_class("caption")
+        self.plays_label.set_visible(False)
+        self.plays_label.set_width_chars(4)
+        self.append(self.plays_label)
+
         self.duration = Gtk.Label(label="")
         self.duration.add_css_class("dim-label")
         self.duration.add_css_class("caption")
@@ -104,6 +119,22 @@ class TrackRow(Gtk.Box):
     def set_context_callback(self, callback) -> None:
         self._context_cb = callback
 
+    def set_check_mode(self, enabled: bool) -> None:
+        self.check.set_visible(enabled)
+
+    def set_check_callback(self, callback) -> None:
+        self._check_cb = callback
+
+    def set_checked(self, checked: bool) -> None:
+        self._checking = True
+        self.check.set_active(bool(checked))
+        self._checking = False
+
+    def _on_check_toggled(self, button) -> None:
+        if self._checking or self._check_cb is None:
+            return
+        self._check_cb(self, button.get_active())
+
     def set_track(self, track: Track, number: int) -> None:
         self._track = track
         self.title.set_text(track.title or "Untitled")
@@ -114,6 +145,10 @@ class TrackRow(Gtk.Box):
         self.subtitle.set_visible(bool(parts))
         self.album_label.set_text(track.album or "")
         self.duration.set_text(track.duration_text)
+        plays = int(track.play_count or 0)
+        self.plays_label.set_text(f"{plays}×" if plays else "")
+        self.plays_label.set_visible(bool(plays))
+        self.plays_label.set_tooltip_text(f"Played {plays} times" if plays else None)
         self.number.set_text(str(number) if number > 0 else "")
         if self.cover is not None:
             self.cover.set_art(track.art_path)
@@ -136,6 +171,7 @@ class TrackRow(Gtk.Box):
         self._track = None
         self.favorite_icon.set_visible(False)
         self.rating_icon.set_visible(False)
+        self.plays_label.set_visible(False)
         self.title.set_text("")
         self.subtitle.set_text("")
         self.album_label.set_text("")
@@ -181,6 +217,7 @@ class TrackList(Gtk.Box):
         show_cover: bool = True,
         show_album: bool = True,
         playlist_id: int | None = None,
+        selectable: bool = False,
         empty_title: str = "No songs",
         empty_description: str = "Songs will appear here once your library has been scanned.",
     ) -> None:
@@ -199,15 +236,15 @@ class TrackList(Gtk.Box):
         self.factory.connect("bind", self._bind_row)
         self.factory.connect("unbind", self._unbind_row)
 
-        self._multi = playlist_id is not None
+        self._multi = selectable or playlist_id is not None
         if self._multi:
             self.selection = Gtk.MultiSelection(model=self.store)
         else:
             self.selection = Gtk.NoSelection(model=self.store)
         self.view = Gtk.ListView(model=self.selection, factory=self.factory)
-        # Multi-select is for editing playlists; single click should select
-        # there, not immediately start a track.
-        self.view.set_single_click_activate(not self._multi)
+        # Playlist editing selects on a single click; normal song lists keep
+        # one-click playback while the checkboxes handle multi-select.
+        self.view.set_single_click_activate(self.playlist_id is None)
         self.view.add_css_class("track-list")
         self.view.connect("activate", self._on_activate)
 
@@ -227,13 +264,126 @@ class TrackList(Gtk.Box):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(scrolled, "list")
         self.stack.add_named(self.empty, "empty")
+
+        self._checked: set[int] = set()
+        if self._multi:
+            self._selection_bar = self._build_selection_bar()
+            self.append(self._selection_bar)
         self.append(self.stack)
+
+    # ---------------------------------------------------------- selection bar
+
+    def _build_selection_bar(self) -> Gtk.Revealer:
+        revealer = Gtk.Revealer()
+        revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.add_css_class("selection-bar")
+        bar.set_margin_start(16)
+        bar.set_margin_end(16)
+        bar.set_margin_top(6)
+        bar.set_margin_bottom(6)
+        self._selection_label = Gtk.Label(label="")
+        self._selection_label.add_css_class("caption")
+        bar.append(self._selection_label)
+        spacer = Gtk.Box(hexpand=True)
+        bar.append(spacer)
+
+        play = Gtk.Button(label="Play")
+        play.add_css_class("flat")
+        play.connect("clicked", lambda _b: self._play_selected())
+        bar.append(play)
+
+        queue = Gtk.Button(label="Queue")
+        queue.add_css_class("flat")
+        queue.connect("clicked", lambda _b: self._queue_selected())
+        bar.append(queue)
+
+        if self.playlist_id is not None:
+            remove = Gtk.Button(label="Remove")
+            remove.add_css_class("flat")
+            remove.connect("clicked", lambda _b: self._remove_selected())
+            bar.append(remove)
+        else:
+            menu = Gio.Menu()
+            group = Gio.SimpleActionGroup()
+            for playlist in self.library.db.playlists():
+                if playlist.smart:
+                    continue
+                item = Gio.MenuItem.new(playlist.name, None)
+                item.set_action_and_target_value(
+                    "sel.add-playlist", GLib.Variant("i", playlist.id)
+                )
+                menu.append_item(item)
+            add_action = Gio.SimpleAction.new(
+                "add-playlist", GLib.VariantType.new("i")
+            )
+            add_action.connect(
+                "activate",
+                lambda _a, param: self._add_selected_to_playlist(param.get_int32()),
+            )
+            group.add_action(add_action)
+            self.insert_action_group("sel", group)
+            add_button = Gtk.MenuButton(label="Add to playlist")
+            add_button.add_css_class("flat")
+            add_button.set_menu_model(menu)
+            add_button.set_sensitive(menu.get_n_items() > 0)
+            bar.append(add_button)
+
+        clear = Gtk.Button(icon_name="window-close-symbolic")
+        clear.add_css_class("flat")
+        clear.set_tooltip_text("Clear selection")
+        clear.connect("clicked", self._clear_selection)
+        bar.append(clear)
+
+        revealer.set_child(bar)
+        revealer.set_reveal_child(False)
+        return revealer
+
+    def _on_check_toggled(self, row, active: bool) -> None:
+        index = getattr(row, "playlist_index", None)
+        if index is None or not (0 <= index < len(self._tracks)):
+            return
+        track_id = self._tracks[index].id
+        if active:
+            self._checked.add(track_id)
+        else:
+            self._checked.discard(track_id)
+        count = len(self.selected_tracks())
+        if count:
+            self._selection_label.set_text(f"{count} selected")
+        self._selection_bar.set_reveal_child(count > 0)
+
+    def _play_selected(self) -> None:
+        tracks = self.selected_tracks()
+        if tracks:
+            self.win.play_tracks(tracks, 0)
+
+    def _queue_selected(self) -> None:
+        tracks = self.selected_tracks()
+        if tracks:
+            self.player.enqueue(tracks)
+            self.win.toast(f"Queued {len(tracks)} songs")
+
+    def _add_selected_to_playlist(self, playlist_id: int) -> None:
+        tracks = self.selected_tracks()
+        added = 0
+        for track in tracks:
+            if self.library.db.add_to_playlist(playlist_id, track.id):
+                added += 1
+        playlist = self.library.db.playlist(playlist_id)
+        name = playlist.name if playlist else "the playlist"
+        self.win.toast(f"Added {added} songs to {name}")
+        self.win.refresh_playlists()
 
     # ------------------------------------------------------------------- api
 
     def set_tracks(self, tracks: list[Track], *, empty_title: str | None = None,
                    empty_description: str | None = None, scroll: bool = True) -> None:
         self._tracks = list(tracks)
+        if hasattr(self, "_checked"):
+            self._checked.clear()
+            if hasattr(self, "_selection_bar"):
+                self._selection_bar.set_reveal_child(False)
         items = [TrackItem(track) for track in self._tracks]
         self.store.splice(0, self.store.get_n_items(), items)
         if empty_title:
@@ -250,12 +400,12 @@ class TrackList(Gtk.Box):
     def selected_tracks(self) -> list[Track]:
         if not self._multi:
             return []
-        selection = self.selection.get_selection()
-        return [
-            track
-            for index, track in enumerate(self._tracks)
-            if selection.contains(index)
-        ]
+        return [track for track in self._tracks if track.id in self._checked]
+
+    def _clear_selection(self) -> None:
+        self._checked.clear()
+        self._selection_bar.set_reveal_child(False)
+        self.set_tracks(self._tracks, scroll=False)
 
     def reload_playlist(self) -> None:
         """Re-read this playlist from the database after an edit."""
@@ -283,6 +433,8 @@ class TrackList(Gtk.Box):
     def _setup_row(self, _factory, list_item: Gtk.ListItem) -> None:
         row = TrackRow(self.player, self.library.covers, self.show_cover, self.show_album)
         row.set_context_callback(self._show_context_menu)
+        row.set_check_mode(self._multi)
+        row.set_check_callback(self._on_check_toggled)
         if self.playlist_id is not None:
             source = Gtk.DragSource()
             source.set_actions(Gdk.DragAction.MOVE)
@@ -297,6 +449,7 @@ class TrackList(Gtk.Box):
             return
         row.playlist_index = list_item.get_position()
         row.set_track(item.track, list_item.get_position() + 1)
+        row.set_checked(item.track.id in self._checked)
 
     def _unbind_row(self, _factory, list_item: Gtk.ListItem) -> None:
         row = list_item.get_child()
@@ -327,6 +480,14 @@ class TrackList(Gtk.Box):
             "text/plain", GLib.Bytes.new(payload)
         )
 
+    def _row_index_at(self, x: float, y: float):
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and not isinstance(widget, TrackRow):
+            widget = widget.get_parent()
+        if widget is None:
+            return None
+        return getattr(widget, "playlist_index", None)
+
     def _on_drop(self, _target, value, x: float, y: float) -> bool:
         if self.playlist_id is None:
             return False
@@ -334,13 +495,9 @@ class TrackList(Gtk.Box):
             source = int(value if isinstance(value, str) else value.get_string())
         except (TypeError, ValueError):
             return False
-        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
-        list_item = (
-            widget.get_ancestor(Gtk.ListItem) if widget is not None else None
-        )
-        destination = (
-            list_item.get_position() if list_item is not None else len(self._tracks)
-        )
+        destination = self._row_index_at(x, y)
+        if destination is None:
+            destination = len(self._tracks)
         if destination > source:
             destination -= 1
         if destination == source:

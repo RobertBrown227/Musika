@@ -178,5 +178,177 @@ class DatabaseTest(unittest.TestCase):
         self.assertIsNone(self.db.track(track.id))
 
 
+
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/one.mp3", title="One", duration=100.0),
+                make_record("/music/two.mp3", title="Two", duration=200.0),
+            ]
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_recorded_play_updates_counts(self):
+        track = self.db.tracks()[0]
+        self.db.record_play(track.id, 90.0, completed=True)
+        updated = self.db.track(track.id)
+        self.assertEqual(updated.play_count, 1)
+        self.assertIsNotNone(updated.last_played)
+        self.assertEqual([t.id for t in self.db.recently_played()], [track.id])
+        self.assertEqual([t.id for t in self.db.most_played()], [track.id])
+
+    def test_skips_do_not_count_as_plays(self):
+        track = self.db.tracks()[0]
+        self.db.record_play(track.id, 8.0, skipped=True)
+        self.assertEqual(self.db.track(track.id).play_count, 0)
+        self.assertEqual(self.db.most_played(), [])
+        self.assertEqual(self.db.recently_played(), [])
+        self.assertEqual(self.db.clear_history(), 1)
+
+    def test_clear_history_resets_everything(self):
+        for track in self.db.tracks():
+            self.db.record_play(track.id, 50.0)
+        self.db.clear_history()
+        self.assertEqual(self.db.most_played(), [])
+        self.assertEqual(self.db.recently_played(), [])
+        self.assertTrue(all(t.play_count == 0 for t in self.db.tracks()))
+
+
+class SmartPlaylistTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/one.mp3", title="First Light", genre="Electronic", year=2021),
+                make_record("/music/two.mp3", title="Polaris", genre="Electronic", year=2021, duration=200.0),
+                make_record(
+                    "/music/three.mp3",
+                    title="Drift",
+                    artist="Vela",
+                    albumartist="Vela",
+                    album="Static Bloom",
+                    genre="Ambient",
+                    year=2023,
+                    duration=240.0,
+                ),
+            ]
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def _titles(self, playlist_id: int) -> list[str]:
+        return [track.title for track in self.db.playlist_tracks(playlist_id)]
+
+    def test_genre_rule_and_counts(self):
+        playlist_id = self.db.create_smart_playlist(
+            "Electronic",
+            {"match": "all", "rules": [{"field": "genre", "op": "is", "value": "Electronic"}]},
+        )
+        self.assertEqual(self._titles(playlist_id), ["First Light", "Polaris"])
+        playlist = self.db.playlist(playlist_id)
+        self.assertTrue(playlist.smart)
+        self.assertEqual(playlist.track_count, 2)
+
+    def test_any_match_and_rating(self):
+        drift = next(t for t in self.db.tracks("title") if t.title == "Drift")
+        self.db.set_track_rating(drift.id, 5)
+        playlist_id = self.db.create_smart_playlist(
+            "Loved or old",
+            {
+                "match": "any",
+                "rules": [
+                    {"field": "rating", "op": "at_least", "value": 4},
+                    {"field": "year", "op": "at_most", "value": 2021},
+                ],
+            },
+        )
+        self.assertEqual(self._titles(playlist_id), ["Drift", "First Light", "Polaris"])
+
+    def test_unknown_fields_are_ignored(self):
+        playlist_id = self.db.create_smart_playlist(
+            "Everything",
+            {"rules": [{"field": "sql", "op": "is", "value": "drop table"}]},
+        )
+        self.assertEqual(len(self._titles(playlist_id)), 3)
+
+    def test_update_rules_changes_results(self):
+        playlist_id = self.db.create_smart_playlist(
+            "Electronic",
+            {"rules": [{"field": "genre", "op": "is", "value": "Electronic"}]},
+        )
+        self.db.update_smart_playlist(
+            playlist_id, {"rules": [{"field": "genre", "op": "is", "value": "Ambient"}]}
+        )
+        self.assertEqual(self._titles(playlist_id), ["Drift"])
+
+    def test_smart_playlists_reject_added_tracks(self):
+        playlist_id = self.db.create_smart_playlist("All", {})
+        self.assertFalse(self.db.add_to_playlist(playlist_id, 1))
+
+
+class RelinkTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_track(make_record("/music/gone.mp3", title="Gone"))
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_relink_keeps_id_and_updates_path(self):
+        track = self.db.tracks()[0]
+        moved = Path(self.tmp.name) / "moved.mp3"
+        moved.write_bytes(b"music")
+        self.assertTrue(self.db.update_track_path(track.id, str(moved)))
+        updated = self.db.track(track.id)
+        self.assertEqual(updated.path, str(moved))
+        self.assertEqual(updated.size, 5)
+
+    def test_relink_rejects_missing_or_duplicate_paths(self):
+        track = self.db.tracks()[0]
+        other = Path(self.tmp.name) / "other.mp3"
+        other.write_bytes(b"x")
+        self.db.upsert_track(make_record(str(other), title="Other"))
+        self.assertFalse(
+            self.db.update_track_path(track.id, str(Path(self.tmp.name) / "nope.mp3"))
+        )
+        self.assertFalse(self.db.update_track_path(track.id, str(other)))
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrackFieldMappingTest(unittest.TestCase):
+    def test_replaygain_and_stats_stay_out_of_stream_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "library.db")
+            db.upsert_track(
+                make_record(
+                    "/music/tagged.mp3",
+                    title="Tagged",
+                    rg_track_gain=-6.5,
+                    rg_track_peak=0.98,
+                    rg_album_gain=-5.0,
+                )
+            )
+            track = db.tracks()[0]
+            self.assertAlmostEqual(track.rg_track_gain, -6.5)
+            self.assertAlmostEqual(track.rg_track_peak, 0.98)
+            self.assertAlmostEqual(track.rg_album_gain, -5.0)
+            self.assertFalse(track.is_stream)
+            self.assertFalse(track.is_radio)
+            self.assertEqual(track.play_count, 0)
+            self.assertIsNone(track.last_played)
+            db.close()

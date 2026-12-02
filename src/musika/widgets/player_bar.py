@@ -13,6 +13,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import GLib, Gtk, Pango
 
 from ..models import format_duration
+from ..views.common import available_icon
 from ..palette import gradient_colors, hex_color, readable_ink
 from .cover import Cover
 from .rating import FavoriteButton, StarRating
@@ -275,6 +276,7 @@ class PlayerBar(Gtk.Box):
         right.set_size_request(280, -1)
         # Keep the group pinned to the far right of its reserved cell.
         right.append(Gtk.Box(hexpand=True))
+        right.append(self._build_lyrics_button())
         right.append(self._build_equalizer_button())
         right.append(self._build_volume_button())
         right.append(self._build_queue_button())
@@ -337,6 +339,26 @@ class PlayerBar(Gtk.Box):
         box.append(dot)
         box.append(label)
         return box
+
+    def _build_lyrics_button(self) -> Gtk.Button:
+        self.lyrics_button = Gtk.Button()
+        self.lyrics_button.set_child(
+            self._image(
+                available_icon(
+                    "text-x-generic-symbolic",
+                    "document-open-recent-symbolic",
+                    "view-paged-symbolic",
+                )
+            )
+        )
+        self.lyrics_button.add_css_class("flat")
+        self.lyrics_button.add_css_class("circular")
+        self.lyrics_button.add_css_class("utility-button")
+        self.lyrics_button.set_size_request(34, 34)
+        self.lyrics_button.set_valign(Gtk.Align.CENTER)
+        self.lyrics_button.set_tooltip_text("Lyrics")
+        self.lyrics_button.connect("clicked", lambda _b: self.win.open_lyrics())
+        return self.lyrics_button
 
     def _build_equalizer_button(self) -> Gtk.Button:
         self.eq_button = Gtk.Button()
@@ -445,6 +467,20 @@ class PlayerBar(Gtk.Box):
         self.queue_empty.set_margin_top(8)
         self.queue_empty.set_margin_bottom(8)
         box.append(self.queue_empty)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        footer.set_margin_start(12)
+        footer.set_margin_end(12)
+        footer.set_margin_bottom(2)
+        clear_upcoming = Gtk.Button(label="Clear upcoming")
+        clear_upcoming.add_css_class("flat")
+        clear_upcoming.connect("clicked", self._on_clear_upcoming)
+        footer.append(clear_upcoming)
+        save_queue = Gtk.Button(label="Save as playlist…")
+        save_queue.add_css_class("flat")
+        save_queue.connect("clicked", self._on_save_queue)
+        footer.append(save_queue)
+        box.append(footer)
 
         popover.set_child(box)
         self.queue_button.set_popover(popover)
@@ -745,12 +781,60 @@ class PlayerBar(Gtk.Box):
             duration.add_css_class("dim-label")
             duration.add_css_class("caption")
             box.append(duration)
+            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            up = Gtk.Button(icon_name="go-up-symbolic")
+            up.add_css_class("flat")
+            up.set_tooltip_text("Move up")
+            up.connect("clicked", lambda _b, i=index: self.player.move_queue_item(i, i - 1))
+            down = Gtk.Button(icon_name="go-down-symbolic")
+            down.add_css_class("flat")
+            down.set_tooltip_text("Move down")
+            down.connect("clicked", lambda _b, i=index: self.player.move_queue_item(i, i + 1))
+            remove = Gtk.Button(icon_name="window-close-symbolic")
+            remove.add_css_class("flat")
+            remove.set_tooltip_text("Remove from queue")
+            remove.connect("clicked", lambda _b, i=index: self.player.remove_queue_item(i))
+            actions.append(up)
+            actions.append(down)
+            actions.append(remove)
+            box.append(actions)
             row.set_child(box)
             self.queue_list.append(row)
 
     def _on_queue_row_activated(self, _list, row) -> None:
         self.player.play_index(row.index)
         self.queue_button.popdown()
+
+    def _on_clear_upcoming(self, _button) -> None:
+        removed = self.player.clear_upcoming()
+        self.win.toast(f"Removed {removed} upcoming tracks" if removed else "Nothing upcoming")
+
+    def _on_save_queue(self, _button) -> None:
+        from ..views.common import prompt_text
+
+        queue = [
+            track
+            for track in self.player.queue
+            if not track.is_stream and not track.is_radio
+        ]
+        if not queue:
+            self.win.toast("Nothing in the queue to save")
+            return
+
+        def create(name: str) -> None:
+            playlist_id = self.library.db.create_playlist(name)
+            for track in queue:
+                self.library.db.add_to_playlist(playlist_id, track.id)
+            self.win.refresh_playlists()
+            self.win.toast(f"Saved queue to “{name}”")
+
+        prompt_text(
+            self.win,
+            heading="Save Queue as Playlist",
+            body="The current queue, in order, becomes a new playlist.",
+            action="Save",
+            on_accept=create,
+        )
 
     # ------------------------------------------------------------------ config
 

@@ -113,6 +113,7 @@ class FavouritesView(Gtk.Box):
             self.player,
             show_cover=True,
             show_album=True,
+            selectable=True,
             empty_title="No favourite songs yet",
             empty_description="Right-click a song and choose Add to favourites.",
         )

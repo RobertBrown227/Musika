@@ -141,7 +141,20 @@ def playlist_payload(playlist: Playlist) -> dict:
         "track_count": playlist.track_count,
         "duration": round(playlist.duration or 0.0, 1),
         "duration_text": format_total_duration(playlist.duration),
+        "smart": bool(playlist.smart),
+        "rules": _rules(playlist.rules),
     }
+
+
+def _rules(raw):
+    if not raw:
+        return None
+    try:
+        import json
+
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 class MusicAPI:
@@ -250,6 +263,14 @@ class MusicAPI:
         if not name:
             raise MusikaError("Playlist name is empty")
         playlist_id = self.db.create_playlist(name)
+        self.notify_changed()
+        return self.playlist(playlist_id)
+
+    def create_smart_playlist(self, name: str, rules) -> dict:
+        name = name.strip()
+        if not name:
+            raise MusikaError("Playlist name is empty")
+        playlist_id = self.db.create_smart_playlist(name, rules)
         self.notify_changed()
         return self.playlist(playlist_id)
 

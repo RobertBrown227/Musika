@@ -142,6 +142,24 @@ TOOLS: list[dict] = [
         "inputSchema": _schema({"name": {"type": "string", "minLength": 1}}, ["name"]),
     },
     {
+        "name": "create_smart_playlist",
+        "description": "Create a self-updating playlist from rules (field/op/value JSON).",
+        "inputSchema": _schema(
+            {
+                "name": {"type": "string", "minLength": 1},
+                "rules": {
+                    "type": "object",
+                    "description": (
+                        "Rules object, e.g. {\"match\":\"all\",\"rules\":"
+                        "[{\"field\":\"rating\",\"op\":\"at_least\",\"value\":4}],"
+                        "\"sort\":\"title\",\"limit\":500}"
+                    ),
+                },
+            },
+            ["name", "rules"],
+        ),
+    },
+    {
         "name": "rename_playlist",
         "description": "Rename an existing playlist.",
         "inputSchema": _schema(
@@ -405,6 +423,8 @@ def call_tool(api: MusicAPI, name: str, args: dict) -> Any:
         return api.playlist(int(args["playlist_id"]))
     if name == "create_playlist":
         return api.create_playlist(str(args["name"]))
+    if name == "create_smart_playlist":
+        return api.create_smart_playlist(str(args["name"]), args["rules"])
     if name == "rename_playlist":
         return api.rename_playlist(int(args["playlist_id"]), str(args["name"]))
     if name == "delete_playlist":

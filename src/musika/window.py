@@ -26,6 +26,7 @@ from .views.artists import ArtistPage, ArtistsView
 from .views.assistant import AssistantPage
 from .views.genres import GenrePage, GenresView
 from .views.health import HealthView
+from .views.history import HistoryView
 from .views.playlists import PlaylistPage, PlaylistsView
 from .views.radio import RadioView
 from .views.search import SearchView
@@ -38,6 +39,7 @@ NAV_ITEMS = (
     ("albums", "Albums", "view-grid-symbolic"),
     ("radio", "Radio", "audio-radio-symbolic"),
     ("favourites", "Favourites", "emblem-favorite-symbolic"),
+    ("history", "History", "document-open-recent-symbolic"),
     ("biggrid", "Big Grid", "view-app-grid-symbolic"),
     ("visualizer", "Visualiser", "view-media-visualization-symbolic"),
     ("compilations", "Compilations", "media-optical-symbolic"),
@@ -64,6 +66,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._tray = None
         self._quitting = False
         self._preferences = None
+        self._lyrics_dialog = None
         self._sleep_source = 0
         self._sleep_fade_source = 0
         self._sleep_until_track = False
@@ -385,6 +388,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "biggrid": lambda: BigGridView(self, self.library, self.player),
             "visualizer": lambda: MilkdropView(self, self.library, self.player),
             "favourites": lambda: FavouritesView(self, self.library, self.player),
+            "history": lambda: HistoryView(self, self.library, self.player),
             "compilations": lambda: AlbumsView(
                 self,
                 self.library,
@@ -433,7 +437,7 @@ class MusikaWindow(Adw.ApplicationWindow):
     def show_view(self, name: str) -> None:
         if name not in ("albums", "radio", "biggrid", "visualizer", "favourites",
                         "compilations", "songs", "artists", "genres", "playlists",
-                        "health"):
+                        "health", "history"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -449,6 +453,8 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._update_visible_page()
         if name == "playlists":
             self._reload_view("playlists")
+        if name == "history":
+            self._ensure_view("history").reload()
 
     def _on_nav_selected(self, _list, row) -> None:
         if row is None:
@@ -493,6 +499,19 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._equalizer_dialog = dialog
         dialog.present(self)
 
+    def open_lyrics(self) -> None:
+        from .widgets.lyrics import LyricsDialog
+
+        if self._lyrics_dialog is not None:
+            self._lyrics_dialog.present(self)
+            return
+        self._lyrics_dialog = LyricsDialog(self, self.library, self.player)
+        self._lyrics_dialog.connect("closed", self._on_lyrics_closed)
+        self._lyrics_dialog.present(self)
+
+    def _on_lyrics_closed(self, *_args) -> None:
+        self._lyrics_dialog = None
+
     def open_preferences(self) -> None:
         from .widgets.preferences import PreferencesDialog
 
@@ -505,6 +524,7 @@ class MusikaWindow(Adw.ApplicationWindow):
 
     def _on_preferences_closed(self, *_args) -> None:
         self._preferences = None
+        self._lyrics_dialog = None
 
     def apply_auto_advance(self) -> None:
         view = getattr(self, "visualizer_view", None)
@@ -683,7 +703,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # Rebuilding every grid at once after a scan is a visible freeze, so
         # only the visible view is refreshed; the rest reload when opened.
         self._stale_views = {"albums", "biggrid", "favourites", "compilations",
-                             "songs", "artists", "genres", "playlists", "health"}
+                             "songs", "artists", "genres", "playlists", "health", "history"}
         self._reload_view(self._current_view)
         if getattr(self, "search_view", None) is not None:
             self.search_view.set_query(self.root_search.text())

@@ -17,6 +17,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 from . import APP_ICON, APP_ID, APP_NAME
 from . import theme
 from .config import Config
+from .history import PlaybackHistory
 from .library import Library
 from .mpris import MprisService
 from .player import Player
@@ -92,6 +93,7 @@ class MusikaApplication(Adw.Application):
             replaygain_mode=str(self.config.get("replaygain_mode") or "off"),
             gapless=bool(self.config.get("gapless_enabled", True)),
         )
+        self.history = PlaybackHistory(self.library, self.player)
         self.player.set_shuffle(bool(self.config.get("shuffle")))
         self.player.set_repeat(self.config.get("repeat") or "off")
         self.service = None
@@ -141,6 +143,7 @@ class MusikaApplication(Adw.Application):
         if self.tray is not None:
             self.tray.close()
         self.library.scanner.cancel()
+        self.history.flush()
         self.player.shutdown()
         Adw.Application.do_shutdown(self)
 

@@ -63,7 +63,7 @@ class SongsView(Gtk.Box):
         self.append(header)
 
         self.track_list = TrackList(
-            window, library, player, show_cover=True, show_album=True
+            window, library, player, show_cover=True, show_album=True, selectable=True
         )
         self.track_list.connect("activate-track", self._on_activate)
         self.append(self.track_list)

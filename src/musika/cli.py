@@ -53,6 +53,10 @@ def build_parser() -> argparse.ArgumentParser:
     create = sub.add_parser("playlist-create")
     create.add_argument("name")
 
+    smart = sub.add_parser("smart-playlist-create")
+    smart.add_argument("name")
+    smart.add_argument("rules", help="JSON rules, e.g. {\"rules\":[{\"field\":\"rating\",\"op\":\"at_least\",\"value\":4}]}")
+
     rename = sub.add_parser("playlist-rename")
     rename.add_argument("playlist_id", type=int)
     rename.add_argument("name")
@@ -149,6 +153,16 @@ def dispatch(api: MusicAPI, args: argparse.Namespace) -> Any:
         return api.playlist(args.playlist_id)
     if command == "playlist-create":
         return api.create_playlist(args.name)
+    if command == "smart-playlist-create":
+        import json
+
+        try:
+            rules = json.loads(args.rules)
+        except ValueError as exc:
+            from .api import MusikaError
+
+            raise MusikaError(f"Invalid rules JSON: {exc}") from exc
+        return api.create_smart_playlist(args.name, rules)
     if command == "playlist-rename":
         return api.rename_playlist(args.playlist_id, args.name)
     if command == "playlist-delete":

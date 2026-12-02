@@ -28,6 +28,34 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.05
+
+- **Listening history.** Musika now remembers what you play: a **History** page
+  with **Recently played** and **Most played**, play counts and last-played
+  times. A play is counted when you reach half the track (between 20 seconds
+  and 4 minutes), so counts update while you listen; each song row also shows
+  its `N×` play count. Skips are recorded separately, and history can be
+  cleared from Preferences.
+- **Smart playlists.** Build a playlist from rules — genre, year, rating,
+  favourite, play count, last played, date added, duration — with all/any
+  matching, sort and limit. Smart playlists update themselves and are marked in
+  the playlist list. Also available from the CLI and MCP.
+- **Lyrics.** Press the lyrics button in the player bar to read embedded lyrics
+  or a `.lrc` file next to the track. Timed lyrics highlight the current line,
+  scroll along with playback, and can be nudged ±0.5 s.
+- **Queue editing.** Reorder, remove or clear upcoming tracks in the queue, and
+  save the current queue as a playlist.
+- **Relink missing files.** Library Health can point a missing track at its new
+  location, keeping ratings, playlists and history intact.
+- **Byte-level duplicates.** Duplicate detection now hashes files that share a
+  size, so only genuinely identical copies are grouped. **Keep this** removes
+  the other copies from the library, never from disk.
+- **Multi-select songs.** Tick the boxes in Songs or Favourites (or a playlist)
+  to reveal a selection bar with **Play**, **Queue**, **Add to playlist** and
+  **Remove**.
+- **Fixes.** Track columns for ReplayGain and play statistics no longer overlap
+  the stream/radio fields, so tagged files cannot be mistaken for streams.
+
 ## New in V1.04
 
 - **Preferences.** <kbd>Ctrl</kbd>+<kbd>,</kbd> opens one window for library
@@ -128,13 +156,18 @@ not own — it can look it up on YouTube and play it without leaving the app.
   avatars with an initials fallback.
 - **Folder management** — add or remove music folders from Preferences. Removing
   one drops its tracks from the library and never deletes files.
-- **Library health** — find tracks whose files have vanished and groups that
-  share a title, artist and duration. Offending rows can be removed from the
-  library only.
-- **Browse** — Albums, Radio, Favourites, Big Grid, Visualiser, Compilations,
-  Songs, Artists, Genres, Playlists and Library Health, all sharing one
-  navigation stack, so opening an album and pressing back returns you exactly
-  where you were.
+- **Library health** — find tracks whose files have vanished and files that are
+  byte-identical. Relink moved tracks without losing ratings or playlists;
+  removing a row only changes the library, never the disk.
+- **Browse** — Albums, Radio, Favourites, History, Big Grid, Visualiser,
+  Compilations, Songs, Artists, Genres, Playlists and Library Health, all
+  sharing one navigation stack, so opening an album and pressing back returns
+  you exactly where you were.
+- **Listening history** — play counts and last-played dates, with Recently
+  played and Most played lists and an `N×` marker on each played song. Plays
+  are written as soon as the listening threshold is reached, so an open
+  History page updates during playback. Skips are tracked but not counted as
+  plays; everything can be cleared from Preferences.
 
 ### Find and play
 
@@ -150,9 +183,18 @@ not own — it can look it up on YouTube and play it without leaving the app.
   presets.
 - **Playlists** — create, rename, delete, play or shuffle. Drag songs to reorder,
   Ctrl/Shift-click for batch removal, and import or export **M3U** playlists.
-  Right-click any song to add it to a playlist, play it next, or queue it.
-  **Refine** on a playlist asks the assistant for additions and removals, shown
-  as a reviewable card.
+  **Smart playlists** build themselves from rules (genre, year, rating,
+  favourite, play count, last played, added, duration) with any/all matching,
+  sort and limit. Right-click any song to add it to a playlist, play it next, or
+  queue it. **Refine** on a playlist asks the assistant for additions and
+  removals, shown as a reviewable card.
+- **Multi-select** — tick boxes in Songs, Favourites or a playlist and use the
+  selection bar to play, queue, add to a playlist or remove in one go.
+- **Queue editing** — reorder or remove queued tracks, clear everything upcoming,
+  and save the queue as a playlist.
+- **Lyrics** — read embedded lyrics or a same-name `.lrc` file from the player
+  bar, with synced highlighting and a timing offset. Lyrics are never fetched
+  online.
 - **Covers and live versions** — every album page ends with **Find covers** and
   **Find live versions** buttons that search YouTube and open playable results.
 - **Ratings and favourites** — five stars and a heart for albums and songs, with
@@ -287,6 +329,16 @@ not own — it can look it up on YouTube and play it without leaving the app.
     <td width="50%">
       <img src="screenshots/preferences.png" alt="Preferences">
       <p><b>Preferences</b> — folders, playback, visualiser, streaming, appearance.</p>
+    </td>
+    <td width="50%">
+      <img src="screenshots/smart-playlist.png" alt="Smart playlist rules">
+      <p><b>Smart playlists</b> — rules, matching, order and limit.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="screenshots/history.png" alt="Listening history">
+      <p><b>History</b> — recently played and most played, kept on this device.</p>
     </td>
     <td width="50%"></td>
   </tr>
@@ -478,7 +530,7 @@ closed; playback commands need it running (they talk over D-Bus).
 | Area | Commands |
 |------|----------|
 | Library | `stats`, `albums`, `artists`, `genres`, `compilations`, `tracks`, `album ID`, `artist ID`, `search QUERY` |
-| Playlists | `playlists`, `playlist ID`, `playlist-create NAME`, `playlist-rename ID NAME`, `playlist-delete ID`, `playlist-add ID TRACK_ID…`, `playlist-remove ID TRACK_ID…` |
+| Playlists | `playlists`, `playlist ID`, `playlist-create NAME`, `smart-playlist-create NAME JSON`, `playlist-rename ID NAME`, `playlist-delete ID`, `playlist-add ID TRACK_ID…`, `playlist-remove ID TRACK_ID…` |
 | Playback | `play album\|artist\|playlist\|track ID [--shuffle]`, `play ids 1,2,3`, `pause`, `resume`, `toggle`, `stop`, `next`, `previous`, `seek SECONDS`, `volume 0..1`, `shuffle on\|off`, `repeat off\|all\|one` |
 | Queue | `queue add TRACK_ID… [--next]`, `queue clear` |
 | Library admin | `scan [--force]`, `add-folder PATH` |
@@ -487,8 +539,8 @@ closed; playback commands need it running (they talk over D-Bus).
 ### MCP
 
 `musika-mcp` speaks MCP over stdio and exposes the same operations as tools
-(`search_library`, `get_album`, `create_playlist`, `play`, `seek`, the assistant's
-card and YouTube tools, and so on). `opencode.jsonc` in this project is already
+(`search_library`, `get_album`, `create_playlist`, `create_smart_playlist`,
+`play`, `seek`, the assistant's card and YouTube tools, and so on). `opencode.jsonc` in this project is already
 wired up; for other clients:
 
 ```bash
@@ -537,15 +589,19 @@ src/musika/
   mini.py                  mini player window
   service.py               D-Bus controller for external tools
   api.py                   shared library/playback API (CLI + MCP)
+  history.py               play counting from player signals
+  lyrics.py                LRC and embedded lyric parsing
+  duplicates.py            byte-level duplicate grouping
   m3u.py                   M3U playlist import and export
   suggest.py               card payloads the assistant renders
   stream.py                YouTube search and audio caching via yt-dlp
   cli.py / mcp_server.py   automation front ends
-  views/                   albums, radio, favourites, big grid, visualiser,
-                           artists, songs, genres, playlists, search, library
-                           health, assistant, AI providers
+  views/                   albums, radio, favourites, history, big grid,
+                           visualiser, artists, songs, genres, playlists,
+                           search, library health, assistant, AI providers
   widgets/                 cover, album tile, track list, player bar, seek bar,
-                           equalizer, preferences, assistant cards, stream dialog
+                           equalizer, preferences, lyrics, smart playlists,
+                           assistant cards, stream dialog
 tools/                     library maintenance, screenshot and preview helpers
 data/icons/                app icon (SVG and rendered sizes)
 ```
@@ -556,11 +612,12 @@ data/icons/                app icon (SVG and rendered sizes)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The suite covers the database (including playlist reorder, duplicates and
-missing files), API payloads, scanner filtering and ReplayGain parsing, secrets,
-search typing, palette extraction, M3U round-trips, the streaming cache, the
-seek bar, the visualiser bundle and preview mapping, the assistant's card
-payloads and the yt-dlp parsing — no network and no display needed.
+The suite covers the database (including history, smart playlists, relinking,
+duplicates and missing files), API payloads, scanner filtering and ReplayGain
+parsing, secrets, search typing, palette extraction, LRC parsing, M3U
+round-trips, the streaming cache, the seek bar, the visualiser bundle and
+preview mapping, the assistant's card payloads and the yt-dlp parsing — no
+network and no display needed.
 
 Useful environment variables when testing:
 
@@ -576,7 +633,11 @@ Useful environment variables when testing:
 - ReplayGain needs tags in the files; untagged albums play at their own level.
   *Tools → library maintenance* can backfill years and artwork, but gain
   analysis is not built in.
-- No lyrics, crossfade or tag editing yet.
+- No crossfade or tag editing yet. Lyrics are read-only and never fetched
+  online; `.lrc` files must be added next to the audio files.
+- Smart playlists support a fixed set of fields and cannot be edited from the
+  CLI after creation yet.
+- Multi-select is available for song lists, not the album grids.
 - Cover art is cached per album, so changing embedded art on an already scanned
   album needs a forced rescan and a cover-cache clear.
 - The first play of a YouTube track waits for the audio to be fetched — a second
@@ -590,7 +651,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.04**. The same version is reported in **About Musika** and in
+Musika **1.05**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

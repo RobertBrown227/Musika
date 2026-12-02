@@ -118,6 +118,17 @@ class PreferencesDialog(Adw.PreferencesDialog):
         eq_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         eq_row.connect("activated", lambda _row: self.win.open_equalizer())
         group.add(eq_row)
+
+        history_row = Adw.ActionRow(
+            title="Listening history",
+            subtitle="Clear play counts and recently played tracks",
+        )
+        history_button = Gtk.Button(label="Clear")
+        history_button.add_css_class("destructive-action")
+        history_button.set_valign(Gtk.Align.CENTER)
+        history_button.connect("clicked", self._on_clear_history)
+        history_row.add_suffix(history_button)
+        group.add(history_row)
         page.add(group)
         return page
 
@@ -263,6 +274,13 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _on_gapless_toggled(self, row, _param) -> None:
         self.player.set_gapless(row.get_active())
         self.config.set("gapless_enabled", row.get_active())
+
+    def _on_clear_history(self, _button) -> None:
+        self.library.db.clear_history()
+        view = getattr(self.win, "history_view", None)
+        if view is not None:
+            view.reload()
+        self.win.toast("Listening history cleared")
 
     # ------------------------------------------------------------- visualiser
 

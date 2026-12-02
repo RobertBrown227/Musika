@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -54,7 +55,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     added_at   REAL NOT NULL DEFAULT 0,
     rg_track_gain REAL,
     rg_track_peak REAL,
-    rg_album_gain REAL
+    rg_album_gain REAL,
+    play_count INTEGER NOT NULL DEFAULT 0,
+    last_played REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album_id);
@@ -65,8 +68,21 @@ CREATE INDEX IF NOT EXISTS idx_tracks_genre  ON tracks(genre);
 CREATE TABLE IF NOT EXISTS playlists (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL,
-    created_at REAL NOT NULL DEFAULT 0
+    created_at REAL NOT NULL DEFAULT 0,
+    smart      INTEGER NOT NULL DEFAULT 0,
+    rules      TEXT
 );
+
+CREATE TABLE IF NOT EXISTS play_events (
+    id         INTEGER PRIMARY KEY,
+    track_id   INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    started_at REAL NOT NULL,
+    seconds    REAL NOT NULL DEFAULT 0,
+    completed  INTEGER NOT NULL DEFAULT 0,
+    skipped    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_play_events_track ON play_events(track_id, started_at);
 
 CREATE TABLE IF NOT EXISTS playlist_tracks (
     playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
@@ -90,7 +106,8 @@ TRACK_COLUMNS = """
     t.track_no, t.disc_no, t.genre, t.subgenre, t.rating, t.favorite, t.year,
     t.duration, t.bitrate, t.samplerate, t.channels,
     t.size, t.mtime, t.added_at,
-    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain
+    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain,
+    t.play_count, t.last_played
 """
 TRACK_JOINS = """
     FROM tracks t
@@ -147,6 +164,12 @@ class Database:
             "rg_track_gain": "REAL",
             "rg_track_peak": "REAL",
             "rg_album_gain": "REAL",
+            "play_count": "INTEGER NOT NULL DEFAULT 0",
+            "last_played": "REAL",
+        },
+        "playlists": {
+            "smart": "INTEGER NOT NULL DEFAULT 0",
+            "rules": "TEXT",
         },
     }
 
@@ -257,6 +280,101 @@ class Database:
                 "UPDATE tracks SET favorite = ? WHERE id = ?", (int(bool(favorite)), track_id)
             )
             self._conn.commit()
+
+    # --------------------------------------------------------------- history
+
+    def record_play(
+        self,
+        track_id: int,
+        seconds: float,
+        completed: bool = False,
+        skipped: bool = False,
+    ) -> int:
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO play_events(track_id, started_at, seconds, completed, skipped)"
+                " VALUES(?, ?, ?, ?, ?)",
+                (track_id, now, round(float(seconds), 2), int(bool(completed)), int(bool(skipped))),
+            )
+            if not skipped:
+                self._conn.execute(
+                    "UPDATE tracks SET play_count = play_count + 1, last_played = ?"
+                    " WHERE id = ?",
+                    (now, track_id),
+                )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def mark_play_completed(self, event_id: int, seconds: float) -> None:
+        if not event_id:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE play_events SET completed = 1, seconds = ? WHERE id = ?",
+                (round(float(seconds), 2), event_id),
+            )
+            self._conn.commit()
+
+    def recently_played(self, limit: int = 100) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT {TRACK_COLUMNS}
+                    FROM tracks t
+                    LEFT JOIN albums al ON al.id = t.album_id
+                    LEFT JOIN artists ar ON ar.id = t.artist_id
+                    WHERE t.last_played IS NOT NULL
+                    ORDER BY t.last_played DESC
+                    LIMIT ?""",
+                (max(1, int(limit)),),
+            )
+            return [self._track(r) for r in rows]
+
+    def most_played(self, limit: int = 100) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT {TRACK_COLUMNS}
+                    FROM tracks t
+                    LEFT JOIN albums al ON al.id = t.album_id
+                    LEFT JOIN artists ar ON ar.id = t.artist_id
+                    WHERE t.play_count > 0
+                    ORDER BY t.play_count DESC, t.last_played DESC
+                    LIMIT ?""",
+                (max(1, int(limit)),),
+            )
+            return [self._track(r) for r in rows]
+
+    def clear_history(self) -> int:
+        with self._lock:
+            removed = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM play_events"
+            ).fetchone()["n"]
+            self._conn.execute("DELETE FROM play_events")
+            self._conn.execute(
+                "UPDATE tracks SET play_count = 0, last_played = NULL"
+            )
+            self._conn.commit()
+            return int(removed)
+
+    def update_track_path(self, track_id: int, path: str) -> bool:
+        """Point a track at a new file, keeping its id, art and playlists."""
+        path = os.path.abspath(path)
+        with self._lock:
+            clash = self._conn.execute(
+                "SELECT id FROM tracks WHERE path = ? AND id <> ?", (path, track_id)
+            ).fetchone()
+            if clash is not None:
+                return False
+            try:
+                stat = os.stat(path)
+            except OSError:
+                return False
+            cur = self._conn.execute(
+                "UPDATE tracks SET path = ?, size = ?, mtime = ? WHERE id = ?",
+                (path, stat.st_size, stat.st_mtime, track_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def set_album_rating(self, album_id: int, rating: int) -> None:
         with self._lock:
@@ -745,7 +863,7 @@ class Database:
     def search_playlists(self, query: str, limit: int = 6) -> list[Playlist]:
         like = f"%{query.strip()}%"
         sql = """
-            SELECT p.id, p.name, p.created_at,
+            SELECT p.id, p.name, p.created_at, p.smart, p.rules,
                    COUNT(pt.track_id) AS track_count,
                    COALESCE(SUM(t.duration), 0) AS duration
             FROM playlists p
@@ -757,7 +875,8 @@ class Database:
             LIMIT ?
         """
         with self._lock:
-            return [self._playlist(r) for r in self._conn.execute(sql, (like, limit))]
+            playlists = [self._playlist(r) for r in self._conn.execute(sql, (like, limit))]
+            return [self._refresh_smart_counts(p) for p in playlists]
 
     def stats(self) -> dict:
         with self._lock:
@@ -779,17 +898,20 @@ class Database:
 
     @staticmethod
     def _playlist(row: sqlite3.Row) -> Playlist:
+        keys = row.keys()
         return Playlist(
             id=row["id"],
             name=row["name"],
             created_at=row["created_at"],
-            track_count=row["track_count"] if "track_count" in row.keys() else 0,
-            duration=row["duration"] if "duration" in row.keys() else 0.0,
+            track_count=row["track_count"] if "track_count" in keys else 0,
+            duration=row["duration"] if "duration" in keys else 0.0,
+            smart=bool(row["smart"]) if "smart" in keys else False,
+            rules=row["rules"] if "rules" in keys else None,
         )
 
     def playlists(self) -> list[Playlist]:
         sql = """
-            SELECT p.id, p.name, p.created_at,
+            SELECT p.id, p.name, p.created_at, p.smart, p.rules,
                    COUNT(pt.track_id) AS track_count,
                    COALESCE(SUM(t.duration), 0) AS duration
             FROM playlists p
@@ -799,13 +921,14 @@ class Database:
             ORDER BY p.name COLLATE NOCASE
         """
         with self._lock:
-            return [self._playlist(r) for r in self._conn.execute(sql)]
+            playlists = [self._playlist(r) for r in self._conn.execute(sql)]
+            return [self._refresh_smart_counts(p) for p in playlists]
 
     def playlist(self, playlist_id: int) -> Optional[Playlist]:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT p.id, p.name, p.created_at,
+                SELECT p.id, p.name, p.created_at, p.smart, p.rules,
                        COUNT(pt.track_id) AS track_count,
                        COALESCE(SUM(t.duration), 0) AS duration
                 FROM playlists p
@@ -816,7 +939,7 @@ class Database:
                 """,
                 (playlist_id,),
             ).fetchone()
-        return self._playlist(row) if row else None
+        return self._refresh_smart_counts(self._playlist(row)) if row else None
 
     def create_playlist(self, name: str) -> int:
         name = name.strip() or "New Playlist"
@@ -826,6 +949,35 @@ class Database:
             )
             self._conn.commit()
             return int(cur.lastrowid)
+
+    def create_smart_playlist(self, name: str, rules) -> int:
+        spec = self.normalise_rules(rules)
+        name = name.strip() or "Smart Playlist"
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO playlists(name, created_at, smart, rules)"
+                " VALUES(?, ?, 1, ?)",
+                (name, time.time(), json.dumps(spec)),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def update_smart_playlist(self, playlist_id: int, rules) -> None:
+        spec = self.normalise_rules(rules)
+        with self._lock:
+            self._conn.execute(
+                "UPDATE playlists SET rules = ? WHERE id = ? AND smart = 1",
+                (json.dumps(spec), playlist_id),
+            )
+            self._conn.commit()
+
+    def _refresh_smart_counts(self, playlist: Playlist) -> Playlist:
+        if not playlist.smart:
+            return playlist
+        tracks = self._smart_tracks(playlist.rules)
+        playlist.track_count = len(tracks)
+        playlist.duration = sum(float(track.duration or 0.0) for track in tracks)
+        return playlist
 
     def rename_playlist(self, playlist_id: int, name: str) -> None:
         name = name.strip() or "New Playlist"
@@ -840,20 +992,163 @@ class Database:
 
     def playlist_tracks(self, playlist_id: int) -> list[Track]:
         with self._lock:
-            rows = self._conn.execute(
-                f"""SELECT {TRACK_COLUMNS}
-                    FROM playlist_tracks pt
-                    JOIN tracks t ON t.id = pt.track_id
-                    LEFT JOIN albums al ON al.id = t.album_id
-                    LEFT JOIN artists ar ON ar.id = t.artist_id
-                    WHERE pt.playlist_id = ?
-                    ORDER BY pt.position""",
-                (playlist_id,),
-            )
-            return [self._track(r) for r in rows]
+            row = self._conn.execute(
+                "SELECT smart, rules FROM playlists WHERE id = ?", (playlist_id,)
+            ).fetchone()
+            if row is not None and row["smart"]:
+                tracks = self._smart_tracks(row["rules"])
+            else:
+                tracks = [
+                    self._track(r)
+                    for r in self._conn.execute(
+                        f"""SELECT {TRACK_COLUMNS}
+                            FROM playlist_tracks pt
+                            JOIN tracks t ON t.id = pt.track_id
+                            LEFT JOIN albums al ON al.id = t.album_id
+                            LEFT JOIN artists ar ON ar.id = t.artist_id
+                            WHERE pt.playlist_id = ?
+                            ORDER BY pt.position""",
+                        (playlist_id,),
+                    )
+                ]
+            return tracks
+
+    # ------------------------------------------------------------ smart lists
+
+    SMART_FIELDS = {
+        "title": ("t.title", "text"),
+        "artist": ("ar.name", "text"),
+        "album": ("al.title", "text"),
+        "genre": ("t.genre", "text"),
+        "year": ("t.year", "number"),
+        "rating": ("t.rating", "number"),
+        "favorite": ("t.favorite", "bool"),
+        "play_count": ("t.play_count", "number"),
+        "duration": ("t.duration", "duration"),
+        "last_played": ("t.last_played", "days"),
+        "added": ("t.added_at", "days"),
+    }
+
+    SMART_SORTS = {
+        "title": "t.title COLLATE NOCASE, ar.name COLLATE NOCASE",
+        "artist": "ar.name COLLATE NOCASE, al.title COLLATE NOCASE, t.disc_no, t.track_no",
+        "album": "al.title COLLATE NOCASE, t.disc_no, t.track_no",
+        "year": "t.year, al.title COLLATE NOCASE",
+        "rating": "t.rating DESC, t.title COLLATE NOCASE",
+        "play_count": "t.play_count DESC, t.title COLLATE NOCASE",
+        "last_played": "t.last_played IS NULL, t.last_played DESC",
+        "added": "t.added_at DESC",
+        "duration": "t.duration DESC",
+        "random": "RANDOM()",
+    }
+
+    @staticmethod
+    def normalise_rules(rules) -> dict:
+        """Validate a smart-playlist specification, discarding unknown parts."""
+        if isinstance(rules, str):
+            try:
+                rules = json.loads(rules)
+            except (TypeError, ValueError):
+                rules = {}
+        if not isinstance(rules, dict):
+            rules = {}
+        match = "any" if rules.get("match") == "any" else "all"
+        clean = []
+        for rule in rules.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            field = str(rule.get("field") or "")
+            op = str(rule.get("op") or "")
+            if field in Database.SMART_FIELDS and op:
+                clean.append({"field": field, "op": op, "value": rule.get("value")})
+        sort = str(rules.get("sort") or "title")
+        if sort not in Database.SMART_SORTS:
+            sort = "title"
+        try:
+            limit = int(rules.get("limit") or 500)
+        except (TypeError, ValueError):
+            limit = 500
+        return {
+            "match": match,
+            "rules": clean,
+            "sort": sort,
+            "limit": max(1, min(5000, limit)),
+        }
+
+    def _smart_tracks(self, rules) -> list[Track]:
+        spec = self.normalise_rules(rules)
+        clauses: list[str] = []
+        params: list = []
+        now = time.time()
+        for rule in spec["rules"]:
+            column, kind = self.SMART_FIELDS[rule["field"]]
+            op = rule["op"]
+            value = rule.get("value")
+            if kind == "text":
+                text = str(value or "").strip()
+                if not text:
+                    continue
+                if op == "is":
+                    clauses.append(f"{column} = ? COLLATE NOCASE")
+                    params.append(text)
+                elif op == "is_not":
+                    clauses.append(f"({column} IS NULL OR {column} <> ? COLLATE NOCASE)")
+                    params.append(text)
+                else:  # contains
+                    clauses.append(f"{column} LIKE ?")
+                    params.append(f"%{text}%")
+            elif kind == "bool":
+                clauses.append(f"{column} = ?")
+                params.append(1 if value else 0)
+            elif kind == "days":
+                try:
+                    days = float(value)
+                except (TypeError, ValueError):
+                    continue
+                cutoff = now - days * 86400
+                if op == "older_than":
+                    clauses.append(f"({column} IS NOT NULL AND {column} <= ?)")
+                else:  # within
+                    clauses.append(f"({column} IS NOT NULL AND {column} >= ?)")
+                params.append(cutoff)
+            else:  # number / duration
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if kind == "duration":
+                    number *= 60.0
+                if op == "at_least":
+                    clauses.append(f"{column} >= ?")
+                elif op == "at_most":
+                    clauses.append(f"{column} <= ?")
+                elif op == "is":
+                    clauses.append(f"{column} = ?")
+                else:
+                    continue
+                params.append(number)
+        where = ""
+        if clauses:
+            joiner = " OR " if spec["match"] == "any" else " AND "
+            where = "WHERE " + joiner.join(clauses)
+        order = self.SMART_SORTS[spec["sort"]]
+        sql = (
+            f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} {where}"
+            f" ORDER BY {order} LIMIT ?"
+        )
+        try:
+            rows = self._conn.execute(sql, params + [spec["limit"]])
+        except sqlite3.Error:
+            return []
+        return [self._track(r) for r in rows]
 
     def playlist_track_ids(self, playlist_id: int) -> list[int]:
         with self._lock:
+            row = self._conn.execute(
+                "SELECT smart FROM playlists WHERE id = ?", (playlist_id,)
+            ).fetchone()
+            if row is not None and row["smart"]:
+                return [track.id for track in self.playlist_tracks(playlist_id)]
             return [
                 r["track_id"]
                 for r in self._conn.execute(
@@ -864,6 +1159,11 @@ class Database:
 
     def add_to_playlist(self, playlist_id: int, track_id: int) -> bool:
         with self._lock:
+            smart = self._conn.execute(
+                "SELECT smart FROM playlists WHERE id = ?", (playlist_id,)
+            ).fetchone()
+            if smart is None or smart["smart"]:
+                return False
             exists = self._conn.execute(
                 "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
                 (playlist_id, track_id),

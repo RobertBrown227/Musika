@@ -136,7 +136,7 @@ variables.
 | Area | Commands |
 |---|---|
 | Library | `stats`, `albums`, `artists`, `tracks [--order --limit --offset]`, `album ID`, `artist ID`, `genres`, `search QUERY [--limit]` |
-| Playlists | `playlists`, `playlist ID`, `playlist-create NAME`, `playlist-rename ID NAME`, `playlist-delete ID`, `playlist-add ID TRACK_ID...`, `playlist-remove ID TRACK_ID...` |
+| Playlists | `playlists`, `playlist ID`, `playlist-create NAME`, `smart-playlist-create NAME JSON`, `playlist-rename ID NAME`, `playlist-delete ID`, `playlist-add ID TRACK_ID...`, `playlist-remove ID TRACK_ID...` |
 | Playback | `play album\|artist\|playlist\|track ID [--shuffle]`, `play ids 1,2,3 [--shuffle]`, `pause`, `resume`, `toggle`, `stop`, `next`, `previous`, `seek SECONDS`, `volume 0..1`, `shuffle on\|off`, `repeat off\|all\|one` |
 | Queue | `queue add TRACK_ID... [--next]`, `queue clear` |
 | Library admin | `scan [--force]`, `add-folder PATH`, `compilations` |
@@ -195,6 +195,34 @@ They are not part of the app and default to a dry run.
   the database entry; files are never touched.
 - The sleep timer lives in `window.py`; it fades `player.set_volume()`, stops,
   then restores the previous volume.
+
+## Listening features
+
+- `history.py` listens to `track-changed`, `position-changed` and `stopped`.
+  A play counts after `min(240s, max(20s, duration/2))`; shorter listens become
+  skip events only after 5 s. `Database.record_play()` writes `play_events` and
+  updates `tracks.play_count` / `last_played` in one transaction. `History` in
+  the sidebar is `views/history.py`; clear it from Preferences → Playback.
+- Smart playlists store a JSON rule spec in `playlists.rules` with
+  `playlists.smart = 1`. `Database.normalise_rules()` whitelists fields,
+  operators, sort and limit; `_smart_tracks()` builds parameterised SQL.
+  `playlist_tracks()` evaluates the rules instead of reading
+  `playlist_tracks`, and `add_to_playlist()` refuses smart playlists. The editor
+  is `widgets/smart_playlist.py`. CLI/MCP use `create_smart_playlist`.
+- Lyrics are read-only (`lyrics.py`): a same-name `.lrc`/`.LRC` wins over
+  embedded USLT/LYRICS/©lyr tags. `parse_lrc()` handles offsets, multiple
+  timestamps and plain text. `widgets/lyrics.py` highlights the current line and
+  stores the offset in `lyrics_offset`.
+- `duplicates.py` only hashes tracks that share a byte size, so Library Health
+  groups byte-identical files, not just similar metadata. Relinking uses
+  `Database.update_track_path()`, which keeps the track id (and therefore
+  ratings, playlists and history).
+- `TrackList(selectable=True)` adds a checkbox per row and the selection bar
+  used by Songs and Favourites. Playlist pages use the same checkboxes for
+  batch removal; a single click there selects instead of playing.
+- Queue reordering lives on `Player.move_queue_item()`,
+  `remove_queue_item()` and `clear_upcoming()`; the player-bar queue popover
+  calls them and can save the queue as a new playlist.
 
 ## MCP
 

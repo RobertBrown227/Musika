@@ -39,6 +39,7 @@ class Player(GObject.Object):
         "loading-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
         "equalizer-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "spectrum": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "stopped": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -236,6 +237,53 @@ class Player(GObject.Object):
         self._history = []
         self.emit("queue-changed")
 
+    def move_queue_item(self, from_index: int, to_index: int) -> bool:
+        if not (0 <= from_index < len(self._queue)):
+            return False
+        to_index = max(0, min(int(to_index), len(self._queue) - 1))
+        if to_index == from_index:
+            return False
+        track = self._queue.pop(from_index)
+        self._queue.insert(to_index, track)
+        if from_index == self._pos:
+            self._pos = to_index
+        elif from_index < self._pos <= to_index:
+            self._pos -= 1
+        elif to_index <= self._pos < from_index:
+            self._pos += 1
+        self._rebuild_bag()
+        self.emit("queue-changed")
+        return True
+
+    def remove_queue_item(self, index: int) -> bool:
+        if not (0 <= index < len(self._queue)):
+            return False
+        self._queue.pop(index)
+        if index < self._pos:
+            self._pos -= 1
+        elif index == self._pos:
+            if self._queue:
+                self.stop()
+                self._pos = min(self._pos, len(self._queue) - 1)
+                self._start_current()
+                self.play()
+            else:
+                self.stop()
+                self._pos = -1
+        self._rebuild_bag()
+        self.emit("queue-changed")
+        return True
+
+    def clear_upcoming(self) -> int:
+        if self._pos < 0:
+            return 0
+        removed = len(self._queue) - self._pos - 1
+        if removed > 0:
+            del self._queue[self._pos + 1:]
+            self._rebuild_bag()
+            self.emit("queue-changed")
+        return max(0, removed)
+
     def play(self) -> None:
         if self._stream_pending:
             # The stream is still being fetched; _stream_ready starts it.
@@ -264,6 +312,7 @@ class Player(GObject.Object):
         self._set_loading(False)
         self._playbin.set_state(Gst.State.READY)
         self._set_playing(False)
+        self.emit("stopped")
         self.emit("position-changed", 0.0, self._duration)
 
     def _cancel_gapless(self) -> None:

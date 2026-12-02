@@ -62,14 +62,16 @@ class Track:
     size: Optional[int] = None
     mtime: Optional[float] = None
     added_at: Optional[float] = None
-    # Set for streamed (YouTube) tracks: the page URL the player resolves.
-    stream_url: Optional[str] = None
-    # Radio stations use stream_url directly (MP3/HLS), not yt-dlp.
-    radio: bool = False
     # ReplayGain tags in dB (track/album) and the track peak (0..1+).
     rg_track_gain: Optional[float] = None
     rg_track_peak: Optional[float] = None
     rg_album_gain: Optional[float] = None
+    play_count: int = 0
+    last_played: Optional[float] = None
+    # Set for streamed (YouTube) tracks: the page URL the player resolves.
+    stream_url: Optional[str] = None
+    # Radio stations use stream_url directly (MP3/HLS), not yt-dlp.
+    radio: bool = False
 
     @property
     def is_stream(self) -> bool:
@@ -121,6 +123,8 @@ class Playlist:
     created_at: float = 0.0
     track_count: int = 0
     duration: float = 0.0
+    smart: bool = False
+    rules: Optional[str] = None
 
 
 class TrackItem(GObject.Object):

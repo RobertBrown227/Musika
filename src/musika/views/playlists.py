@@ -26,6 +26,13 @@ from .common import (
 )
 
 
+def _smart_badge() -> Gtk.Widget:
+    label = Gtk.Label(label="SMART")
+    label.add_css_class("caption")
+    label.add_css_class("dim-label")
+    return label
+
+
 class PlaylistsView(Gtk.Box):
     __gtype_name__ = "MusikaPlaylistsView"
 
@@ -47,6 +54,11 @@ class PlaylistsView(Gtk.Box):
         new_button.set_valign(Gtk.Align.CENTER)
         new_button.connect("clicked", lambda _b: self.create_playlist())
         header.append(new_button)
+        smart_button = icon_text_button("New Smart Playlist", "emblem-music-symbolic")
+        smart_button.add_css_class("pill")
+        smart_button.set_valign(Gtk.Align.CENTER)
+        smart_button.connect("clicked", lambda _b: self.create_smart_playlist())
+        header.append(smart_button)
         content.append(header)
 
         self.list = Gtk.ListBox()
@@ -74,12 +86,18 @@ class PlaylistsView(Gtk.Box):
             row = Adw.ActionRow()
             row.set_use_markup(False)
             row.set_title(playlist.name)
-            row.set_subtitle(
-                f"{plural(playlist.track_count, 'song')} • {format_total_duration(playlist.duration)}"
-            )
+            parts = []
+            if playlist.smart:
+                parts.append("Smart")
+            parts.append(plural(playlist.track_count, "song"))
+            parts.append(format_total_duration(playlist.duration))
+            row.set_subtitle(" • ".join(parts))
             row.set_activatable(True)
             row.playlist_id = playlist.id
-            row.add_prefix(IconTile("view-list-symbolic", 40))
+            icon = "emblem-music-symbolic" if playlist.smart else "view-list-symbolic"
+            row.add_prefix(IconTile(icon, 40))
+            if playlist.smart:
+                row.add_suffix(_smart_badge())
             arrow = Gtk.Image(icon_name="go-next-symbolic")
             arrow.add_css_class("dim-label")
             row.add_suffix(arrow)
@@ -104,6 +122,17 @@ class PlaylistsView(Gtk.Box):
             on_accept=create,
         )
 
+    def create_smart_playlist(self) -> None:
+        from ..widgets.smart_playlist import SmartPlaylistDialog
+
+        def save(name: str, rules: dict) -> None:
+            playlist_id = self.library.db.create_smart_playlist(name, rules)
+            self.reload()
+            self.win.open_playlist(playlist_id)
+
+        dialog = SmartPlaylistDialog(self.win, self.library, save)
+        dialog.present(self.win)
+
 
 class PlaylistPage(Adw.NavigationPage):
     __gtype_name__ = "MusikaPlaylistPage"
@@ -116,6 +145,7 @@ class PlaylistPage(Adw.NavigationPage):
         self.library = library
         self.player = player
         self.playlist_id = playlist_id
+        self.smart = bool(playlist.smart) if playlist else False
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -123,7 +153,11 @@ class PlaylistPage(Adw.NavigationPage):
             Adw.WindowTitle(
                 title=name,
                 subtitle=(
-                    f"{plural(playlist.track_count, 'song')} • {format_total_duration(playlist.duration)}"
+                    (
+                        ("Smart • " if playlist.smart else "")
+                        + f"{plural(playlist.track_count, 'song')} • "
+                        + format_total_duration(playlist.duration)
+                    )
                     if playlist
                     else ""
                 ),
@@ -169,7 +203,14 @@ class PlaylistPage(Adw.NavigationPage):
 
         header.pack_end(delete_button)
         header.pack_end(rename_button)
-        header.pack_end(file_button)
+        if self.smart:
+            edit_button = Gtk.Button(icon_name="emblem-system-symbolic")
+            edit_button.add_css_class("flat")
+            edit_button.set_tooltip_text("Edit rules")
+            edit_button.connect("clicked", lambda _b: self._edit_rules())
+            header.pack_end(edit_button)
+        else:
+            header.pack_end(file_button)
 
         tracks = library.db.playlist_tracks(playlist_id)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -192,6 +233,7 @@ class PlaylistPage(Adw.NavigationPage):
             "Ask the assistant to suggest additions and removals for this playlist"
         )
         refine_button.connect("clicked", lambda _b: self._ask_assistant())
+        refine_button.set_visible(not self.smart)
         top.append(refine_button)
 
         play_button = icon_text_button("Play", "media-playback-start-symbolic", suggested=True)
@@ -212,7 +254,7 @@ class PlaylistPage(Adw.NavigationPage):
             window,
             library,
             player,
-            playlist_id=playlist_id,
+            playlist_id=None if self.smart else playlist_id,
             empty_title="This playlist is empty",
             empty_description="Right-click a song and choose “Add to playlist”.",
         )
@@ -280,6 +322,29 @@ class PlaylistPage(Adw.NavigationPage):
             return
         written = m3u.write_m3u(file.get_path(), self.track_list.tracks())
         self.window.toast(f"Exported {plural(written, 'song')}")
+
+    def _edit_rules(self) -> None:
+        from ..widgets.smart_playlist import SmartPlaylistDialog
+
+        playlist = self.library.db.playlist(self.playlist_id)
+        if playlist is None:
+            return
+
+        def save(name: str, rules: dict) -> None:
+            self.library.db.rename_playlist(self.playlist_id, name)
+            self.library.db.update_smart_playlist(self.playlist_id, rules)
+            self.window.refresh_playlists()
+            self.window.nav.pop()
+            self.window.open_playlist(self.playlist_id)
+
+        dialog = SmartPlaylistDialog(
+            self.window,
+            self.library,
+            save,
+            name=playlist.name,
+            rules=playlist.rules,
+        )
+        dialog.present(self.window)
 
     def _ask_assistant(self) -> None:
         playlist = self.library.db.playlist(self.playlist_id)
