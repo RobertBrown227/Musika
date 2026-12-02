@@ -93,6 +93,22 @@ class MusikaWindow(Adw.ApplicationWindow):
         if config.get("window_maximized"):
             self.maximize()
 
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            settings.connect("notify::gtk-enable-animations", self._sync_reduced_motion)
+        self._sync_reduced_motion(settings)
+
+    def _sync_reduced_motion(self, settings=None, _pspec=None) -> None:
+        """Mirror the desktop reduced-motion setting into CSS."""
+        settings = settings or Gtk.Settings.get_default()
+        reduce = bool(settings) and not bool(
+            settings.get_property("gtk-enable-animations")
+        )
+        if reduce:
+            self.add_css_class("reduced-motion")
+        else:
+            self.remove_css_class("reduced-motion")
+
     # ------------------------------------------------------------------- setup
 
     def _install_actions(self) -> None:

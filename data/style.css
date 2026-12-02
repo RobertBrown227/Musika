@@ -516,11 +516,11 @@ popover.search-popover > contents {
 }
 
 .star-button:hover {
-  background-color: alpha(#ff2d3d, 0.12);
+  background-color: alpha(@destructive_bg_color, 0.12);
 }
 
 .star-button.active image {
-  color: #ff2d3d;
+  color: @destructive_color;
 }
 
 .favorite-button {
@@ -532,30 +532,30 @@ popover.search-popover > contents {
 }
 
 .favorite-button:hover {
-  background-color: alpha(#ff3b5c, 0.12);
+  background-color: alpha(@destructive_bg_color, 0.12);
 }
 
 .favorite-button.active {
-  color: #ff3b5c;
-  background-color: alpha(#ff3b5c, 0.16);
+  color: @destructive_color;
+  background-color: alpha(@destructive_bg_color, 0.16);
 }
 
 .row-favorite {
-  color: #ff3b5c;
+  color: @destructive_color;
 }
 
 .row-rating {
-  color: #ff2d3d;
+  color: @destructive_color;
 }
 
 .album-rating {
-  color: #ff2d3d;
+  color: @destructive_color;
   font-weight: 700;
   font-size: 11px;
 }
 
 .album-favorite {
-  color: #ff3b5c;
+  color: @destructive_color;
 }
 
 .lyrics-line {
@@ -576,4 +576,108 @@ popover.search-popover > contents {
 .selection-bar {
   background-color: alpha(@accent_bg_color, 0.12);
   border-radius: 10px;
+}
+
+/* ----------------------------------------------------- shared contextual UI */
+
+.row-actions {
+  min-width: 92px;
+  min-height: 28px;
+}
+
+.row-actions .reveal-controls {
+  transition: opacity 120ms ease-out;
+}
+
+.actions-hidden {
+  opacity: 0;
+}
+
+.rating-trigger {
+  padding: 0;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 120ms ease-out;
+}
+
+.rating-trigger-value {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.rating-trigger.has-rating image {
+  color: @destructive_color;
+}
+
+.overflow-button {
+  padding: 0;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+/* ---------------------------------------------------------- album tile chrome */
+
+.album-overlay {
+  border-radius: 10px;
+}
+
+.album-play {
+  padding: 0;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.55);
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.album-play image {
+  color: #ffffff;
+}
+
+.album-tile.hovered .album-play {
+  opacity: 1;
+}
+
+.album-actions {
+  padding: 2px;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.55);
+}
+
+/* ------------------------------------------------------------------- focus */
+
+.album-tile:focus,
+.album-tile:focus-visible,
+.artist-row:focus,
+.track-row:focus {
+  box-shadow: inset 0 0 0 2px @accent_color;
+}
+
+/* -------------------------------------------------------------- artist card */
+
+.artist-card {
+  padding: 6px;
+  border-radius: 10px;
+  background: transparent;
+}
+
+.artist-card:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+/* ----------------------------------------------------------- reduced motion */
+
+.reduced-motion .track-row,
+.reduced-motion .album-tile,
+.reduced-motion .row-actions,
+.reduced-motion .rating-trigger,
+.reduced-motion .album-play,
+.reduced-motion .favorite-button {
+  transition: none;
 }

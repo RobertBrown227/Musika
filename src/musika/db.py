@@ -17,7 +17,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS artists (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    image_path TEXT
+    image_path TEXT,
+    favorite   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS albums (
@@ -150,7 +151,10 @@ class Database:
     # Columns added after the first release. Databases created before they
     # existed are upgraded in place rather than rescanned.
     MIGRATIONS = {
-        "artists": {"image_path": "TEXT"},
+        "artists": {
+            "image_path": "TEXT",
+            "favorite": "INTEGER NOT NULL DEFAULT 0",
+        },
         "albums": {
             "is_compilation": "INTEGER NOT NULL DEFAULT 0",
             "release_type": "TEXT",
@@ -392,6 +396,14 @@ class Database:
             )
             self._conn.commit()
 
+    def set_artist_favorite(self, artist_id: int, favorite: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE artists SET favorite = ? WHERE id = ?",
+                (int(bool(favorite)), artist_id),
+            )
+            self._conn.commit()
+
     def favorite_tracks(self) -> list[Track]:
         with self._lock:
             rows = self._conn.execute(
@@ -416,6 +428,33 @@ class Database:
         """
         with self._lock:
             return [self._album(r) for r in self._conn.execute(sql)]
+
+    def favorite_artists(self) -> list[Artist]:
+        sql = """
+            SELECT ar.id, ar.name, ar.image_path, ar.favorite,
+                   COUNT(DISTINCT CASE WHEN al.is_compilation = 1 THEN NULL
+                                       ELSE t.album_id END) AS album_count,
+                   COUNT(t.id) AS track_count
+            FROM artists ar
+            LEFT JOIN tracks t ON t.artist_id = ar.id
+            LEFT JOIN albums al ON al.id = t.album_id
+            WHERE ar.favorite = 1
+            GROUP BY ar.id
+            HAVING track_count > 0
+            ORDER BY ar.name COLLATE NOCASE
+        """
+        with self._lock:
+            return [
+                Artist(
+                    id=r["id"],
+                    name=r["name"],
+                    image_path=r["image_path"],
+                    album_count=r["album_count"],
+                    track_count=r["track_count"],
+                    favorite=bool(r["favorite"]),
+                )
+                for r in self._conn.execute(sql)
+            ]
 
     def rated_albums(self) -> list[Album]:
         sql = """
@@ -693,7 +732,7 @@ class Database:
 
     def artists(self) -> list[Artist]:
         sql = """
-            SELECT ar.id, ar.name, ar.image_path,
+            SELECT ar.id, ar.name, ar.image_path, ar.favorite,
                    COUNT(DISTINCT CASE WHEN al.is_compilation = 1 THEN NULL
                                        ELSE t.album_id END) AS album_count,
                    COUNT(t.id) AS track_count
@@ -712,6 +751,7 @@ class Database:
                     image_path=r["image_path"],
                     album_count=r["album_count"],
                     track_count=r["track_count"],
+                    favorite=bool(r["favorite"]),
                 )
                 for r in self._conn.execute(sql)
             ]
@@ -720,7 +760,7 @@ class Database:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT ar.id, ar.name, ar.image_path,
+                SELECT ar.id, ar.name, ar.image_path, ar.favorite,
                        COUNT(DISTINCT t.album_id) AS album_count,
                        COUNT(t.id) AS track_count
                 FROM artists ar
@@ -738,6 +778,7 @@ class Database:
             image_path=row["image_path"],
             album_count=row["album_count"],
             track_count=row["track_count"],
+            favorite=bool(row["favorite"]),
         )
 
     def artist_albums(self, artist_id: int) -> list[Album]:

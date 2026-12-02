@@ -12,6 +12,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 from musika.db import Database
+from musika.widgets.rating import StarRating
 from musika.widgets.seek_bar import SeekBar
 
 
@@ -44,6 +45,33 @@ class SeekBarTest(unittest.TestCase):
         self.bar._preview(100)
         self.bar._on_leave(None)
         self.assertEqual(seen, [0.5, -1.0])
+
+
+class StarRatingWidgetTest(unittest.TestCase):
+    def setUp(self):
+        self.rating = StarRating()
+        self.changes: list[int] = []
+        self.rating.connect("changed", lambda _w, value: self.changes.append(value))
+
+    def test_clicking_same_star_clears(self):
+        self.rating._on_star_clicked(None, 3)
+        self.rating._on_star_clicked(None, 3)
+        self.assertEqual(self.rating.get_rating(), 0)
+        self.assertEqual(self.changes, [3, 0])
+
+    def test_set_rating_clamps_and_emits_nothing(self):
+        self.rating.set_rating(9)
+        self.assertEqual(self.rating.get_rating(), 5)
+        self.assertEqual(self.changes, [])
+
+    def test_tooltip_reflects_state_after_set_rating(self):
+        self.rating.set_rating(3)
+        self.assertEqual(
+            [b.get_tooltip_text() for b in self.rating._buttons],
+            [f"Rate {n} of 5" for n in range(1, 6)],
+        )
+        self.assertTrue(self.rating._buttons[2].has_css_class("active"))
+        self.assertFalse(self.rating._buttons[3].has_css_class("active"))
 
 
 class RatingTest(unittest.TestCase):

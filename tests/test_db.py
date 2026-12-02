@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -352,3 +353,73 @@ class TrackFieldMappingTest(unittest.TestCase):
             self.assertEqual(track.play_count, 0)
             self.assertIsNone(track.last_played)
             db.close()
+
+
+class ArtistFavoriteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_track(make_record("/music/01 First Light.mp3", title="First Light"))
+        self.db.upsert_track(
+            make_record(
+                "/music/02 Drift.mp3",
+                title="Drift",
+                album="Static Bloom",
+                artist="Vela",
+                albumartist="Vela",
+            )
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def _artist(self, name: str):
+        return next(artist for artist in self.db.artists() if artist.name == name)
+
+    def test_set_artist_favorite_round_trip(self):
+        artist = self._artist("Aurora Fields")
+        self.assertFalse(artist.favorite)
+        self.db.set_artist_favorite(artist.id, True)
+        self.assertTrue(self.db.artist(artist.id).favorite)
+        favourites = self.db.favorite_artists()
+        self.assertEqual([a.name for a in favourites], ["Aurora Fields"])
+        self.assertTrue(favourites[0].favorite)
+        self.assertEqual(favourites[0].track_count, 1)
+        self.assertEqual(favourites[0].album_count, 1)
+
+        self.db.set_artist_favorite(artist.id, False)
+        self.assertEqual(self.db.favorite_artists(), [])
+        self.assertFalse(self.db.artist(artist.id).favorite)
+
+    def test_artists_are_not_favourite_by_default(self):
+        self.assertTrue(all(artist.favorite is False for artist in self.db.artists()))
+
+    def test_migration_adds_favorite_to_existing_artists_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            conn = sqlite3.connect(path)
+            conn.executescript(
+                """
+                CREATE TABLE artists (
+                    id         INTEGER PRIMARY KEY,
+                    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    image_path TEXT
+                );
+                INSERT INTO artists (id, name) VALUES (1, 'Old Artist');
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            db = Database(path)
+            artist = db.artist(1)
+            db.close()
+
+            self.assertIsNotNone(artist)
+            self.assertIs(artist.favorite, False)
+
+            conn = sqlite3.connect(path)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(artists)")}
+            conn.close()
+            self.assertIn("favorite", columns)

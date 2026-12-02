@@ -5,7 +5,8 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GObject, Gtk
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GObject, Gtk
 
 
 class StarRating(Gtk.Box):
@@ -23,6 +24,7 @@ class StarRating(Gtk.Box):
         self._preview = 0
         self._buttons: list[Gtk.Button] = []
         self.add_css_class("star-rating")
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Rating"])
         for index in range(5):
             button = Gtk.Button()
             button.add_css_class("flat")
@@ -35,6 +37,10 @@ class StarRating(Gtk.Box):
             button.add_controller(motion)
             self.append(button)
             self._buttons.append(button)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
         self._refresh()
 
     def set_rating(self, rating: int) -> None:
@@ -59,9 +65,34 @@ class StarRating(Gtk.Box):
         self._preview = 0
         self._refresh()
 
+    def _focused_index(self) -> int:
+        focus = self.get_focus_child()
+        for index, button in enumerate(self._buttons):
+            if button is focus:
+                return index
+        return max(0, min(len(self._buttons) - 1, self._rating - 1))
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Left:
+            target = self._focused_index() - 1
+        elif keyval == Gdk.KEY_Right:
+            target = self._focused_index() + 1
+        elif keyval == Gdk.KEY_Home:
+            target = 0
+        elif keyval == Gdk.KEY_End:
+            target = len(self._buttons) - 1
+        else:
+            return False
+        target = max(0, min(len(self._buttons) - 1, target))
+        self._buttons[target].grab_focus()
+        return True
+
     def _refresh(self) -> None:
         shown = self._preview or self._rating
         for index, button in enumerate(self._buttons, start=1):
+            label = f"Rate {index} of 5"
+            button.set_tooltip_text(label)
+            button.update_property([Gtk.AccessibleProperty.LABEL], [label])
             image = button.get_child()
             if image is not None:
                 image.set_from_icon_name(
@@ -92,7 +123,9 @@ class FavoriteButton(Gtk.ToggleButton):
     def _sync_style(self, *_args) -> None:
         if self.get_active():
             self.add_css_class("active")
-            self.set_tooltip_text("Remove from favourites")
+            label = "Remove from favourites"
         else:
             self.remove_css_class("active")
-            self.set_tooltip_text("Add to favourites")
+            label = "Add to favourites"
+        self.set_tooltip_text(label)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [label])

@@ -114,6 +114,7 @@ class Artist:
     album_count: int = 0
     track_count: int = 0
     image_path: Optional[str] = None
+    favorite: bool = False
 
 
 @dataclass
