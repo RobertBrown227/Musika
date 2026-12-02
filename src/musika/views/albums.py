@@ -12,11 +12,12 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..models import Album, format_total_duration, plural
+from ..widgets.actions import HoverActions
 from ..widgets.album_tile import AlbumTile, album_artist_name, compilation_badge
 from ..widgets.artwork_backdrop import ArtworkBackdrop
 from ..widgets.global_search import GlobalSearch
 from ..widgets.cover import Cover
-from ..widgets.rating import FavoriteButton, StarRating
+from ..widgets.menus import album_menu
 from ..widgets.stream_dialog import present_stream_search
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
@@ -65,7 +66,8 @@ class AlbumsView(Gtk.Box):
 
         self.flow = Gtk.FlowBox()
         self.flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.flow.set_activate_on_single_click(True)
+        self.flow.set_activate_on_single_click(False)
+        self.flow.connect("child-activated", self._on_child_activated)
         self.flow.set_homogeneous(False)
         self.flow.set_column_spacing(20)
         self.flow.set_row_spacing(26)
@@ -98,6 +100,12 @@ class AlbumsView(Gtk.Box):
         self._fill_target = min(len(self._albums), INITIAL_TILES)
         self._fill(self._generation)
 
+    def _on_child_activated(self, _flow, child) -> None:
+        tile = child.get_child()
+        album = getattr(tile, "album", None)
+        if album is not None:
+            self.win.open_album(album.id)
+
     def _near_bottom(self) -> bool:
         adjustment = self.scroller.get_vadjustment()
         upper = adjustment.get_upper()
@@ -124,7 +132,14 @@ class AlbumsView(Gtk.Box):
         while self._next < self._fill_target and time.monotonic() < deadline:
             album = self._albums[self._next]
             self._next += 1
-            self.flow.append(AlbumTile(album, self.library.covers, self.win.open_album))
+            self.flow.append(
+                AlbumTile(
+                    album,
+                    self.library.covers,
+                    self.win.open_album,
+                    window=self.win,
+                )
+            )
         if self._next < self._fill_target:
             self._fill_source = GLib.idle_add(self._fill, generation)
         elif self._next < len(self._albums) and self._near_bottom():
@@ -216,16 +231,16 @@ class AlbumPage(Adw.NavigationPage):
         meta_parts.append(format_total_duration(album.duration))
         info.append(dim_label("  •  ".join(meta_parts), "album-meta"))
 
-        marks = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.favorite = FavoriteButton(20)
-        self.favorite.set_favorite(bool(album.favorite))
-        self.favorite.connect("toggled", self._on_favorite_toggled, album)
-        self.rating = StarRating(18)
-        self.rating.set_rating(album.rating or 0)
-        self.rating.connect("changed", self._on_rating_changed, album)
-        marks.append(self.favorite)
-        marks.append(self.rating)
-        info.append(marks)
+        self.album = album
+        self.actions = HoverActions(16)
+        self.actions.set_state(rating=album.rating or 0, favorite=bool(album.favorite))
+        self.actions.set_revealed(True)
+        self.actions.set_menu_factory(lambda: album_menu(album, window, library, player))
+        if self.actions.rating is not None:
+            self.actions.rating.connect("changed", self._on_rating_changed)
+        if self.actions.favorite is not None:
+            self.actions.favorite.connect("clicked", self._on_favorite_toggled)
+        info.append(self.actions)
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         buttons.set_margin_top(10)
@@ -320,12 +335,18 @@ class AlbumPage(Adw.NavigationPage):
         toolbar.set_content(overlay)
         self.set_child(toolbar)
 
-    def _on_rating_changed(self, _rating, value: int, album: Album) -> None:
+    def _on_rating_changed(self, _trigger, value: int) -> None:
+        album = self.album
         self.library.db.set_album_rating(album.id, value)
         album.rating = value
+        if self.actions.rating is not None:
+            self.actions.set_state(rating=value, favorite=bool(album.favorite))
         self.window.invalidate_favourites()
 
-    def _on_favorite_toggled(self, button, album: Album) -> None:
-        self.library.db.set_album_favorite(album.id, button.get_active())
-        album.favorite = button.get_active()
+    def _on_favorite_toggled(self, button) -> None:
+        album = self.album
+        favorite = bool(button.get_active())
+        self.library.db.set_album_favorite(album.id, favorite)
+        album.favorite = favorite
+        self.actions.set_state(rating=album.rating or 0, favorite=favorite)
         self.window.invalidate_favourites()

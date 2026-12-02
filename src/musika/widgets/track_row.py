@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from ..models import Track, TrackItem
+from .actions import HoverActions
 from .cover import Cover
 
 
@@ -25,9 +26,12 @@ def ellipsize(label: Gtk.Label, chars: int = 40) -> None:
 class TrackRow(Gtk.Box):
     __gtype_name__ = "MusikaTrackRow"
 
-    def __init__(self, player, covers, show_cover: bool = True, show_album: bool = True):
+    def __init__(self, player, covers, show_cover: bool = True, show_album: bool = True,
+                 *, window=None, library=None):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self._player = player
+        self._win = window
+        self._library = library
         self._track: Track | None = None
         self._show_album = show_album
         self.add_css_class("track-row")
@@ -81,15 +85,12 @@ class TrackRow(Gtk.Box):
         ellipsize(self.album_label, 30)
         self.append(self.album_label)
 
-        self.favorite_icon = Gtk.Image(icon_name="emblem-favorite-symbolic", pixel_size=15)
-        self.favorite_icon.add_css_class("row-favorite")
-        self.favorite_icon.set_visible(False)
-        self.append(self.favorite_icon)
-
-        self.rating_icon = Gtk.Image(icon_name="starred-symbolic", pixel_size=15)
-        self.rating_icon.add_css_class("row-rating")
-        self.rating_icon.set_visible(False)
-        self.append(self.rating_icon)
+        self.actions = HoverActions(14)
+        self.actions.set_valign(Gtk.Align.CENTER)
+        self.append(self.actions)
+        self.actions.attach(self)
+        self.actions.rating.connect("changed", self._on_rating)
+        self.actions.favorite.connect("clicked", self._on_favorite)
 
         self.plays_label = Gtk.Label(label="")
         self.plays_label.add_css_class("dim-label")
@@ -112,12 +113,53 @@ class TrackRow(Gtk.Box):
         gesture.connect("released", self._on_right_click)
         self.add_controller(gesture)
 
+        self._menu_extras = None
+        self._play_callback = None
+        self.actions.set_menu_factory(self._menu_factory)
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
+        self.set_focusable(True)
+
         player.connect("track-changed", lambda *_: self._update_playing())
         player.connect("playing-changed", lambda *_: self._update_playing())
         player.connect("queue-changed", lambda *_: self._update_playing())
 
     def set_context_callback(self, callback) -> None:
         self._context_cb = callback
+
+    def set_menu_extras(self, callback) -> None:
+        self._menu_extras = callback
+
+    def set_play_callback(self, callback) -> None:
+        self._play_callback = callback
+
+    def _menu_factory(self):
+        if self._track is None or self._win is None:
+            return Gio.Menu(), Gio.SimpleActionGroup()
+        from .menus import track_menu
+
+        menu, group = track_menu(
+            self._track, self._win, self._library, self._player,
+            play_callback=self._play_callback,
+        )
+        if self._menu_extras is not None:
+            self._menu_extras(menu, group, self._track)
+        return menu, group
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, state) -> bool:
+        menu_key = keyval == Gdk.KEY_Menu
+        shift_f10 = keyval == Gdk.KEY_F10 and bool(
+            state & Gdk.ModifierType.SHIFT_MASK
+        )
+        if not (menu_key or shift_f10):
+            return False
+        if self._track is None or self._context_cb is None:
+            return False
+        self._context_cb(self, self._track)
+        return True
 
     def set_check_mode(self, enabled: bool) -> None:
         self.check.set_visible(enabled)
@@ -157,20 +199,34 @@ class TrackRow(Gtk.Box):
 
     def refresh_marks(self) -> None:
         track = self._track
-        if track is None:
-            self.favorite_icon.set_visible(False)
-            self.rating_icon.set_visible(False)
+        self.actions.set_state(
+            rating=int(track.rating or 0) if track else 0,
+            favorite=bool(track.favorite) if track else False,
+        )
+
+    def _on_rating(self, _trigger, value: int) -> None:
+        if self._track is None or self._library is None:
             return
-        self.favorite_icon.set_visible(bool(track.favorite))
-        rating = int(track.rating or 0)
-        self.rating_icon.set_visible(rating > 0)
-        if rating:
-            self.rating_icon.set_tooltip_text(f"Rated {rating}/5")
+        self._library.db.set_track_rating(self._track.id, value)
+        self._track.rating = value
+        self.refresh_marks()
+        if self._win is not None:
+            self._win.invalidate_favourites()
+
+    def _on_favorite(self, button) -> None:
+        if self._track is None or self._library is None:
+            return
+        value = bool(button.get_active())
+        self._library.db.set_track_favorite(self._track.id, value)
+        self._track.favorite = value
+        self.refresh_marks()
+        if self._win is not None:
+            self._win.invalidate_favourites()
 
     def clear(self) -> None:
         self._track = None
-        self.favorite_icon.set_visible(False)
-        self.rating_icon.set_visible(False)
+        self.actions.set_state(rating=0, favorite=False)
+        self.actions.set_revealed(False)
         self.plays_label.set_visible(False)
         self.title.set_text("")
         self.subtitle.set_text("")
@@ -431,7 +487,14 @@ class TrackList(Gtk.Box):
     # -------------------------------------------------------------- factories
 
     def _setup_row(self, _factory, list_item: Gtk.ListItem) -> None:
-        row = TrackRow(self.player, self.library.covers, self.show_cover, self.show_album)
+        row = TrackRow(
+            self.player,
+            self.library.covers,
+            self.show_cover,
+            self.show_album,
+            window=self.win,
+            library=self.library,
+        )
         row.set_context_callback(self._show_context_menu)
         row.set_check_mode(self._multi)
         row.set_check_callback(self._on_check_toggled)

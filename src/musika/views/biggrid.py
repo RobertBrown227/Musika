@@ -94,6 +94,11 @@ class AlbumWall(Gtk.Widget):
         click.connect("released", self._on_clicked)
         self.add_controller(click)
 
+        context = Gtk.GestureClick()
+        context.set_button(3)
+        context.connect("released", self._on_context_menu)
+        self.add_controller(context)
+
         drag = Gtk.GestureDrag()
         drag.set_button(Gdk.BUTTON_MIDDLE)
         drag.connect("drag-begin", self._on_drag_begin)
@@ -231,14 +236,29 @@ class AlbumWall(Gtk.Widget):
         self.queue_draw()
         return True
 
-    def _on_clicked(self, _gesture, _n_press, x: float, y: float) -> None:
+    def _album_at(self, x: float, y: float) -> Album | None:
         if not self._cells:
-            return
+            return None
         world_x = x + self._offset[0]
         world_y = y + self._offset[1]
         col = int(world_x // TILE) % COLS
         row = int(world_y // TILE) % ROWS
-        self.win.open_album(self._albums[self._cells[row * COLS + col]].id)
+        return self._albums[self._cells[row * COLS + col]]
+
+    def _on_clicked(self, _gesture, _n_press, x: float, y: float) -> None:
+        album = self._album_at(x, y)
+        if album is None:
+            return
+        self.win.open_album(album.id)
+
+    def _on_context_menu(self, _gesture, _n_press, x: float, y: float) -> None:
+        album = self._album_at(x, y)
+        if album is None:
+            return
+        from ..widgets.menus import album_menu, present_entity_menu
+
+        menu, group = album_menu(album, self.win, self.library, self.win.player)
+        present_entity_menu(self, menu, group, x=x, y=y)
 
     # ------------------------------------------------------------- animation
 

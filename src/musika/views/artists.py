@@ -5,15 +5,18 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gio, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, Gtk, Pango
 
 from ..models import ArtistItem, format_total_duration, plural
+from ..widgets.actions import HoverActions
 from ..widgets.album_tile import AlbumTile
 from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.global_search import GlobalSearch
+from ..widgets.menus import artist_menu, present_entity_menu
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
 
@@ -21,8 +24,13 @@ from .common import dim_label, icon_text_button, scrolled_content, title_label, 
 class ArtistRow(Gtk.Box):
     __gtype_name__ = "MusikaArtistRow"
 
-    def __init__(self, covers):
+    def __init__(self, window, library, covers):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.window = window
+        self.library = library
+        self._artist = None
+        self.add_css_class("artist-row")
+        self.set_focusable(True)
         self.set_margin_start(10)
         self.set_margin_end(10)
         self.set_margin_top(4)
@@ -45,11 +53,90 @@ class ArtistRow(Gtk.Box):
         info.append(self.subtitle)
         self.append(info)
 
+        self.play_button = Gtk.Button(icon_name="media-playback-start-symbolic")
+        self.play_button.add_css_class("flat")
+        self.play_button.add_css_class("circular")
+        self.play_button.set_size_request(28, 28)
+        self.play_button.set_valign(Gtk.Align.CENTER)
+        self.play_button.connect("clicked", self._on_play)
+        self.append(self.play_button)
+
+        self.shuffle_button = Gtk.Button(icon_name="media-playlist-shuffle-symbolic")
+        self.shuffle_button.add_css_class("flat")
+        self.shuffle_button.add_css_class("circular")
+        self.shuffle_button.set_size_request(28, 28)
+        self.shuffle_button.set_valign(Gtk.Align.CENTER)
+        self.shuffle_button.connect("clicked", self._on_shuffle)
+        self.append(self.shuffle_button)
+
+        self.actions = HoverActions(14, show_rating=False)
+        self.actions.set_valign(Gtk.Align.CENTER)
+        self.append(self.actions)
+        self.actions.attach(self, extras=(self.play_button, self.shuffle_button))
+        if self.actions.favorite is not None:
+            self.actions.favorite.connect("clicked", self._on_favorite)
+        self.actions.set_menu_factory(self._menu_factory)
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
+
     def set_artist(self, artist) -> None:
+        self._artist = artist
         self.avatar.set_artist(artist.name, artist.image_path)
         self.name.set_text(artist.name)
         parts = [plural(artist.album_count, "album"), plural(artist.track_count, "song")]
         self.subtitle.set_text(" • ".join(parts))
+        self.play_button.set_tooltip_text(f"Play {artist.name}")
+        self.shuffle_button.set_tooltip_text(f"Shuffle {artist.name}")
+        self.actions.set_state(rating=0, favorite=artist.favorite)
+
+    def _artist_tracks(self):
+        if self._artist is None:
+            return []
+        return self.library.db.artist_tracks(self._artist.id)
+
+    def _on_play(self, _button) -> None:
+        tracks = self._artist_tracks()
+        if tracks:
+            self.window.play_tracks(tracks, 0)
+
+    def _on_shuffle(self, _button) -> None:
+        tracks = self._artist_tracks()
+        if tracks:
+            self.window.play_shuffled(tracks)
+
+    def _on_favorite(self, button) -> None:
+        if self._artist is None:
+            return
+        value = button.get_active()
+        self.library.db.set_artist_favorite(self._artist.id, value)
+        self._artist.favorite = value
+        self.actions.set_state(rating=0, favorite=value)
+        if value:
+            self.window.toast(f"Added {self._artist.name} to favourites")
+        else:
+            self.window.toast("Removed from favourites")
+        self.window.invalidate_favourites()
+
+    def _menu_factory(self):
+        if self._artist is None:
+            return Gio.Menu(), Gio.SimpleActionGroup()
+        return artist_menu(
+            self._artist, self.window, self.library, self.window.player
+        )
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, state) -> bool:
+        if self._artist is None:
+            return False
+        if keyval != Gdk.KEY_Menu and not (
+            keyval == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK
+        ):
+            return False
+        menu, group = self._menu_factory()
+        present_entity_menu(self, menu, group)
+        return True
 
 
 class ArtistsView(Gtk.Box):
@@ -89,7 +176,7 @@ class ArtistsView(Gtk.Box):
         self.count_label.set_text(plural(len(artists), "artist"))
 
     def _setup(self, _factory, list_item: Gtk.ListItem) -> None:
-        list_item.set_child(ArtistRow(self.library.covers))
+        list_item.set_child(ArtistRow(self.win, self.library, self.library.covers))
 
     def _bind(self, _factory, list_item: Gtk.ListItem) -> None:
         item = list_item.get_item()
@@ -113,6 +200,7 @@ class ArtistPage(Adw.NavigationPage):
         self.window = window
         self.library = library
         self.player = player
+        self.artist = artist
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -170,6 +258,15 @@ class ArtistPage(Adw.NavigationPage):
         shuffle_button.connect("clicked", lambda _b: window.play_shuffled(tracks))
         buttons.append(play_button)
         buttons.append(shuffle_button)
+
+        self.actions = HoverActions(16, show_rating=False)
+        self.actions.set_revealed(True)
+        self.actions.set_state(rating=0, favorite=artist.favorite)
+        self.actions.set_menu_factory(self._menu_factory)
+        if self.actions.favorite is not None:
+            self.actions.favorite.connect("clicked", self._on_favorite)
+        buttons.append(self.actions)
+
         info.append(buttons)
         hero.append(info)
         body.append(hero)
@@ -180,7 +277,15 @@ class ArtistPage(Adw.NavigationPage):
             album_scroll.set_size_request(-1, 190)
             strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
             for album in albums:
-                strip.append(AlbumTile(album, library.covers, window.open_album, size=132))
+                strip.append(
+                    AlbumTile(
+                        album,
+                        library.covers,
+                        window.open_album,
+                        size=132,
+                        window=window,
+                    )
+                )
             album_scroll.set_child(strip)
             body.append(album_scroll)
 
@@ -204,3 +309,20 @@ class ArtistPage(Adw.NavigationPage):
 
         toolbar.set_content(body)
         self.set_child(toolbar)
+
+    def _menu_factory(self):
+        return artist_menu(self.artist, self.window, self.library, self.player)
+
+    def _on_favorite(self, button) -> None:
+        artist = self.artist
+        if artist is None:
+            return
+        value = button.get_active()
+        self.library.db.set_artist_favorite(artist.id, value)
+        artist.favorite = value
+        self.actions.set_state(rating=0, favorite=value)
+        if value:
+            self.window.toast(f"Added {artist.name} to favourites")
+        else:
+            self.window.toast("Removed from favourites")
+        self.window.invalidate_favourites()
