@@ -40,7 +40,7 @@ class MiniPlayer(Gtk.Window):
         self.set_child(handle)
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.cover = Cover(library.covers, 54)
+        self.cover = Cover(library.covers, 54, async_load=True)
         top.append(self.cover)
 
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -156,6 +156,13 @@ class MiniPlayer(Gtk.Window):
         self.title.set_text(track.title or "Untitled")
         self.artist.set_text(track.artist or "")
         self.cover.set_art(track.art_path)
+        if track.is_radio:
+            self._duration = 0.0
+            self.total.set_text(track.artist or "Radio")
+            self.elapsed.set_text("LIVE")
+            self.seek.set_sensitive(False)
+            self.seek.set_value(0.0)
+            return
         self._duration = float(track.duration or 0.0)
         self.total.set_text(format_duration(self._duration))
         self.elapsed.set_text("0:00")

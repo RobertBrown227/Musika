@@ -45,6 +45,8 @@ class GenresView(Gtk.Box):
         self.count_label.set_text(plural(len(genres), "genre"))
         for genre, count in genres:
             row = Adw.ActionRow()
+            # ActionRow defaults to markup; "R&B" would otherwise vanish.
+            row.set_use_markup(False)
             row.set_title(genre)
             row.set_subtitle(plural(count, "song"))
             row.set_activatable(True)

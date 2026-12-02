@@ -28,6 +28,23 @@ YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.02
+
+- **10-band equalizer.** Open it from the player bar or <kbd>Ctrl</kbd>+<kbd>E</kbd>.
+  Choose a preset or drag the ten bands into a custom curve, then save it with a
+  name. The EQ bypasses completely when switched off.
+- **109 live radio stations.** Every Global and BBC station, with its logo,
+  grouped by network. Stations are searchable from the main search box and play
+  directly in the player bar with a **LIVE** indicator.
+- **A new icon and player bar.** A glassy neon app icon, circular transport
+  controls, a glowing seek bar with scrub-time preview, and a small now-playing
+  level indicator.
+- **Faster everywhere.** Cover art loads off the UI thread, thumbnails are cached
+  on disk, the big grid only decodes visible tiles, the album grid pages in as
+  you scroll, and song queries are lighter.
+- **Search polish.** Radio results join songs, albums and artists in the search
+  popover, and genre titles such as **R&B** render correctly.
+
 ## New in V1.01
 
 - **Refine playlists with the assistant.** Ask it to improve a playlist and it
@@ -68,9 +85,9 @@ YouTube and play it without leaving the app.
   `~/.cache/musika/covers`.
 - **Artist images** — portraits cached in `~/.cache/musika/artists`, shown as
   avatars with an initials fallback.
-- **Browse** — Albums, Compilations, Artists, Songs, Genres, Playlists, all
-  sharing one navigation stack, so opening an album and pressing back returns
-  you exactly where you were.
+- **Browse** — Albums, Radio, Compilations, Artists, Songs, Genres, Playlists,
+  all sharing one navigation stack, so opening an album and pressing back
+  returns you exactly where you were.
 
 ### Find and play
 
@@ -78,6 +95,10 @@ YouTube and play it without leaving the app.
   artists, albums, songs, genres and playlists. Enter opens the full results.
 - **Playback** — GStreamer `playbin`: play/pause, next/previous, seek, volume,
   mute, shuffle, repeat off/all/one and a visible play queue.
+- **10-band equalizer** — toggle it from the player bar, choose a preset
+  (Flat, Rock, Jazz, Bass Boost, Vocal and more), or drag the bands to build a
+  custom curve. Custom curves are saved automatically and can be named as
+  presets.
 - **Playlists** — create, rename, delete, play or shuffle. Right-click any song
   to add it to a playlist, play it next, or queue it. **Refine** on a playlist
   asks the assistant for additions and removals, shown as a reviewable card.
@@ -92,6 +113,18 @@ YouTube and play it without leaving the app.
 - **Tray and media keys** — a StatusNotifierItem (play/pause, next, previous,
   show, mini player, quit) and MPRIS v2, so keyboard media keys, desktop media
   widgets and `playerctl` all work.
+
+### Radio
+
+- **109 live stations** — LBC, Heart, Capital, Smooth, Radio X, Classic FM, Gold,
+  Riviera and every BBC national and local station, with the RayDeehOh station
+  catalog and logos.
+- **Live playback** — the bottom bar switches to a **LIVE** indicator; play,
+  pause, volume and the equalizer still work. Radio is streamed, never
+  downloaded or added to your library.
+- **Searchable** — station names and networks appear in the global search
+  alongside your music. Station logos are used only to identify their stations;
+  provenance and licences are in `data/radio/CREDITS.md`.
 
 ### Assistant
 
@@ -233,6 +266,7 @@ installs the desktop entry and copies the icon into
 | Library DB    | `~/.local/share/musika/library.db`       |
 | Settings      | `~/.config/musika/config.json`           |
 | Cover cache   | `~/.cache/musika/covers/`                |
+| Cover thumbnails | `~/.cache/musika/covers/thumbs/`      |
 | Artist images | `~/.cache/musika/artists/`               |
 | YouTube cache | `~/.cache/musika/streams/`               |
 | API keys      | system keyring, or `~/.config/musika/secrets.json` (mode 0600) |
@@ -243,6 +277,7 @@ installs the desktop entry and copies the icon into
 |------|--------|
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Open the assistant |
+| <kbd>Ctrl</kbd>+<kbd>E</kbd> | Equalizer |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Play / pause |
 | <kbd>Ctrl</kbd>+<kbd>→</kbd> / <kbd>←</kbd> | Next / previous track |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Rescan the library |

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -12,7 +15,83 @@ from gi.repository import GLib, Gtk, Pango
 from ..models import format_duration
 from .cover import Cover
 from .rating import FavoriteButton, StarRating
-from .seek_bar import SeekBar
+from .seek_bar import CYAN, MAGENTA, SeekBar, _rounded
+
+
+class PlayingBars(Gtk.DrawingArea):
+    """Three tiny level bars that breathe while a track is playing."""
+
+    __gtype_name__ = "MusikaPlayingBars"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._active = False
+        self._playing = False
+        self._phase = 0.0
+        self._last_frame = 0.0
+        self._source = 0
+        self.set_size_request(15, 15)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_can_target(False)
+        self.set_draw_func(self._draw)
+
+    def set_active(self, active: bool) -> None:
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        if not active:
+            self.set_playing(False)
+        self.queue_draw()
+
+    def set_playing(self, playing: bool) -> None:
+        playing = bool(playing)
+        if playing == self._playing:
+            return
+        self._playing = playing
+        settings = Gtk.Settings.get_default()
+        animated = settings is None or settings.get_property("gtk-enable-animations")
+        if playing and animated:
+            if not self._source:
+                self._last_frame = 0.0
+                self._source = self.add_tick_callback(self._tick)
+        elif self._source:
+            self.remove_tick_callback(self._source)
+            self._source = 0
+        self.queue_draw()
+
+    def _tick(self, _widget, frame_clock) -> bool:
+        now = frame_clock.get_frame_time() / 1_000_000
+        if not self._last_frame:
+            self._last_frame = now
+        delta = min(0.05, max(1 / 240, now - self._last_frame))
+        self._last_frame = now
+        self._phase += delta
+        self.queue_draw()
+        return True
+
+    def _draw(self, _area, context, width: int, height: int) -> None:
+        if not self._active or width < 3 or height < 3:
+            return
+        bar_width = max(2.0, width / 4.6)
+        gap = (width - bar_width * 3) / 2
+        levels = (0.42, 0.9, 0.62)
+        if self._playing:
+            levels = tuple(
+                max(0.22, min(1.0, 0.5 + 0.5 * math.sin(self._phase * 5.0 + i * 1.9)))
+                for i in range(3)
+            )
+        alpha = 0.95 if self._playing else 0.45
+        gradient = cairo.LinearGradient(0, 0, width, height)
+        gradient.add_color_stop_rgba(0.0, *CYAN, alpha)
+        gradient.add_color_stop_rgba(1.0, *MAGENTA, alpha)
+        context.set_source(gradient)
+        for index, level in enumerate(levels):
+            bar_height = max(3.0, height * level)
+            x = index * (bar_width + gap)
+            y = height - bar_height
+            _rounded(context, x, y, bar_width, bar_height, bar_width / 2)
+            context.fill()
 
 
 class PlayerBar(Gtk.Box):
@@ -25,35 +104,48 @@ class PlayerBar(Gtk.Box):
         self.player = player
         self._dragging = False
         self._duration = 0.0
+        self._scrubbing = False
         self._save_sources: dict[str, int] = {}
 
         self.add_css_class("player-bar")
         self.set_margin_top(4)
 
         # ---- seek row
-        seek_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        seek_row.set_margin_start(16)
-        seek_row.set_margin_end(16)
-        seek_row.set_margin_top(6)
+        seek_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        seek_row.set_margin_start(20)
+        seek_row.set_margin_end(20)
+        seek_row.set_margin_top(8)
+        seek_row.set_margin_bottom(2)
 
         self.elapsed = Gtk.Label(label="0:00")
         self.elapsed.add_css_class("caption")
         self.elapsed.add_css_class("dim-label")
-        self.elapsed.set_size_request(46, -1)
+        self.elapsed.add_css_class("player-time")
+        self.elapsed.set_size_request(48, -1)
         self.elapsed.set_xalign(1.0)
 
         self.total = Gtk.Label(label="0:00")
         self.total.add_css_class("caption")
         self.total.add_css_class("dim-label")
-        self.total.set_size_request(46, -1)
+        self.total.add_css_class("player-time")
+        self.total.set_size_request(48, -1)
         self.total.set_xalign(0.0)
 
         self.seek = SeekBar()
         self.seek.set_sensitive(False)
         self.seek.connect("seek", self._on_seek)
+        self.seek.connect("preview", self._on_seek_preview)
+
+        self.seek_stack = Gtk.Stack(hexpand=True)
+        self.seek_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.seek_stack.set_transition_duration(140)
+        self.seek_stack.add_named(self.seek, "seek")
+        self.live_box = self._build_live_badge()
+        self.seek_stack.add_named(self.live_box, "live")
+        self.seek_stack.set_visible_child_name("seek")
 
         seek_row.append(self.elapsed)
-        seek_row.append(self.seek)
+        seek_row.append(self.seek_stack)
         seek_row.append(self.total)
         self.append(seek_row)
 
@@ -65,10 +157,12 @@ class PlayerBar(Gtk.Box):
 
         left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         left.set_size_request(300, -1)
-        self.cover = Cover(library.covers, 46)
+        self.cover = Cover(library.covers, 46, async_load=True)
         cover_button = Gtk.Button()
         cover_button.add_css_class("flat")
         cover_button.add_css_class("player-link")
+        cover_button.add_css_class("player-cover")
+        cover_button.set_valign(Gtk.Align.CENTER)
         cover_button.set_child(self.cover)
         cover_button.set_tooltip_text("Go to album")
         cover_button.connect("clicked", lambda _b: self._open_album())
@@ -81,6 +175,12 @@ class PlayerBar(Gtk.Box):
         self.title.set_xalign(0.0)
         self.title.set_ellipsize(Pango.EllipsizeMode.END)
         self.title.set_max_width_chars(30)
+        self.title.set_hexpand(True)
+        self.playing_bars = PlayingBars()
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        title_row.set_hexpand(True)
+        title_row.append(self.playing_bars)
+        title_row.append(self.title)
         self.artist = Gtk.Label(label="")
         self.artist.add_css_class("caption")
         self.artist.add_css_class("dim-label")
@@ -91,7 +191,8 @@ class PlayerBar(Gtk.Box):
         self.title_button = Gtk.Button()
         self.title_button.add_css_class("flat")
         self.title_button.add_css_class("player-link")
-        self.title_button.set_child(self.title)
+        self.title_button.set_hexpand(True)
+        self.title_button.set_child(title_row)
         self.title_button.set_tooltip_text("Go to song")
         self.title_button.connect("clicked", lambda _b: self._open_song())
         self.artist_button = Gtk.Button()
@@ -115,8 +216,9 @@ class PlayerBar(Gtk.Box):
         left.append(info)
         self._syncing_marks = False
 
-        transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         transport.set_halign(Gtk.Align.CENTER)
+        transport.set_valign(Gtk.Align.CENTER)
 
         self.shuffle_button = self._toggle_button(
             "media-playlist-shuffle-symbolic", "Shuffle", self._on_shuffle_toggled
@@ -128,10 +230,11 @@ class PlayerBar(Gtk.Box):
 
         self.play_button = Gtk.Button()
         self.play_button.add_css_class("circular")
-        self.play_button.add_css_class("suggested")
-        self.play_button.set_size_request(42, 42)
-        self.play_button.set_tooltip_text("Play / Pause")
-        self.play_icon = Gtk.Image(icon_name="media-playback-start-symbolic", pixel_size=18)
+        self.play_button.add_css_class("transport-play")
+        self.play_button.set_size_request(48, 48)
+        self.play_button.set_valign(Gtk.Align.CENTER)
+        self.play_button.set_tooltip_text("Play / Pause  ·  Ctrl+P")
+        self.play_icon = self._image("media-playback-start-symbolic", 16)
         self.play_button.set_child(self.play_icon)
         self.play_button.connect("clicked", lambda _b: self.player.toggle())
 
@@ -149,9 +252,13 @@ class PlayerBar(Gtk.Box):
         transport.append(self.next_button)
         transport.append(self.repeat_button)
 
-        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         right.set_halign(Gtk.Align.END)
-        right.set_size_request(260, -1)
+        right.set_valign(Gtk.Align.CENTER)
+        right.set_size_request(280, -1)
+        # Keep the group pinned to the far right of its reserved cell.
+        right.append(Gtk.Box(hexpand=True))
+        right.append(self._build_equalizer_button())
         right.append(self._build_volume_button())
         right.append(self._build_queue_button())
 
@@ -170,26 +277,84 @@ class PlayerBar(Gtk.Box):
     # ------------------------------------------------------------- construction
 
     @staticmethod
-    def _icon_button(icon_name: str, tooltip: str) -> Gtk.Button:
-        button = Gtk.Button(icon_name=icon_name)
+    def _image(icon_name: str, size: int = 16) -> Gtk.Image:
+        image = Gtk.Image(icon_name=icon_name, pixel_size=size)
+        image.set_halign(Gtk.Align.CENTER)
+        image.set_valign(Gtk.Align.CENTER)
+        return image
+
+    @classmethod
+    def _icon_button(cls, icon_name: str, tooltip: str) -> Gtk.Button:
+        button = Gtk.Button()
+        button.set_child(cls._image(icon_name))
         button.add_css_class("flat")
         button.add_css_class("circular")
+        button.add_css_class("transport-button")
+        button.set_size_request(36, 36)
+        button.set_valign(Gtk.Align.CENTER)
         button.set_tooltip_text(tooltip)
         return button
 
     def _toggle_button(self, icon_name: str, tooltip: str, callback) -> Gtk.ToggleButton:
         button = Gtk.ToggleButton()
-        button.set_child(Gtk.Image(icon_name=icon_name, pixel_size=16))
+        button.set_child(self._image(icon_name))
         button.add_css_class("flat")
         button.add_css_class("circular")
+        button.add_css_class("transport-button")
+        button.set_size_request(36, 36)
+        button.set_valign(Gtk.Align.CENTER)
         button.set_tooltip_text(tooltip)
         button.connect("toggled", callback)
         return button
+
+    @staticmethod
+    def _build_live_badge() -> Gtk.Box:
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.set_halign(Gtk.Align.START)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_margin_start(2)
+        dot = Gtk.Label(label="●")
+        dot.add_css_class("live-dot")
+        label = Gtk.Label(label="LIVE")
+        label.add_css_class("live-label")
+        box.append(dot)
+        box.append(label)
+        return box
+
+    def _build_equalizer_button(self) -> Gtk.Button:
+        self.eq_button = Gtk.Button()
+        self.eq_button.set_child(self._image("view-media-equalizer-symbolic"))
+        self.eq_button.add_css_class("flat")
+        self.eq_button.add_css_class("circular")
+        self.eq_button.add_css_class("utility-button")
+        self.eq_button.set_size_request(34, 34)
+        self.eq_button.set_valign(Gtk.Align.CENTER)
+        self.eq_button.set_tooltip_text("Equalizer  ·  Ctrl+E")
+        self.eq_button.connect("clicked", lambda _b: self.win.open_equalizer())
+        self.player.connect("equalizer-changed", self._on_equalizer_changed)
+        self._sync_equalizer_button()
+        return self.eq_button
+
+    def _on_equalizer_changed(self, _player) -> None:
+        self._sync_equalizer_button()
+
+    def _sync_equalizer_button(self) -> None:
+        enabled = bool(self.player.equalizer_enabled)
+        self.eq_button.set_tooltip_text(
+            "Equalizer (on)" if enabled else "Equalizer"
+        )
+        if enabled:
+            self.eq_button.add_css_class("accent")
+        else:
+            self.eq_button.remove_css_class("accent")
 
     def _build_volume_button(self) -> Gtk.MenuButton:
         self.volume_button = Gtk.MenuButton()
         self.volume_button.add_css_class("flat")
         self.volume_button.add_css_class("circular")
+        self.volume_button.add_css_class("utility-button")
+        self.volume_button.set_size_request(34, 34)
+        self.volume_button.set_valign(Gtk.Align.CENTER)
         self.volume_button.set_tooltip_text("Volume")
         self.volume_button.set_icon_name(
             "audio-volume-muted-symbolic" if self.player.muted else "audio-volume-high-symbolic"
@@ -204,12 +369,9 @@ class PlayerBar(Gtk.Box):
         self.mute_button = Gtk.Button()
         self.mute_button.add_css_class("flat")
         self.mute_button.add_css_class("circular")
-        self.mute_button.set_child(
-            Gtk.Image(
-                icon_name="audio-volume-muted-symbolic",
-                pixel_size=16,
-            )
-        )
+        self.mute_button.add_css_class("utility-button")
+        self.mute_button.set_size_request(34, 34)
+        self.mute_button.set_child(self._image("audio-volume-muted-symbolic"))
         self.mute_button.connect("clicked", lambda _b: self._toggle_mute())
 
         self.volume_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL)
@@ -230,6 +392,9 @@ class PlayerBar(Gtk.Box):
         self.queue_button = Gtk.MenuButton()
         self.queue_button.add_css_class("flat")
         self.queue_button.add_css_class("circular")
+        self.queue_button.add_css_class("utility-button")
+        self.queue_button.set_size_request(34, 34)
+        self.queue_button.set_valign(Gtk.Align.CENTER)
         self.queue_button.set_icon_name("view-list-symbolic")
         self.queue_button.set_tooltip_text("Play queue")
 
@@ -275,29 +440,53 @@ class PlayerBar(Gtk.Box):
         self.play_icon.set_from_icon_name(
             "media-playback-pause-symbolic" if playing else "media-playback-start-symbolic"
         )
+        if playing:
+            self.play_button.add_css_class("playing")
+        else:
+            self.play_button.remove_css_class("playing")
+        self.playing_bars.set_playing(playing)
 
     def _on_track_changed(self, _player) -> None:
         track = self.player.current
+        self._scrubbing = False
+        self.elapsed.remove_css_class("scrubbing")
         if track is None:
             self.title.set_text("Nothing playing")
             self.artist.set_text("")
             self.cover.set_art(None)
+            self.elapsed.set_visible(True)
             self.seek.set_sensitive(False)
             self.total.set_text("0:00")
             self.elapsed.set_text("0:00")
             self.seek.set_fraction(0.0)
+            self.seek_stack.set_visible_child_name("seek")
             self.favorite.set_sensitive(False)
             self.rating.set_sensitive(False)
+            self.playing_bars.set_active(False)
+            self.playing_bars.set_playing(False)
+            self.play_button.remove_css_class("playing")
             return
         self.title.set_text(track.title or "Untitled")
         self.artist.set_text(track.artist or "")
         self.cover.set_art(track.art_path)
-        self.seek.set_sensitive(bool(track.duration))
-        self._duration = float(track.duration or 0.0)
-        self.total.set_text(format_duration(self._duration))
-        self.elapsed.set_text("0:00")
-        self.seek.set_fraction(0.0)
-        if self.player.loading:
+        if track.is_radio:
+            self._duration = 0.0
+            self.total.set_text(track.artist or "Radio")
+            self.elapsed.set_visible(False)
+            self.seek.set_fraction(0.0)
+            self.seek.set_sensitive(False)
+            self.seek_stack.set_visible_child_name("live")
+        else:
+            self._duration = float(track.duration or 0.0)
+            self.total.set_text(format_duration(self._duration))
+            self.elapsed.set_visible(True)
+            self.elapsed.set_text("0:00")
+            self.seek.set_fraction(0.0)
+            self.seek.set_sensitive(bool(track.duration))
+            self.seek_stack.set_visible_child_name("seek")
+        self.playing_bars.set_active(True)
+        self.playing_bars.set_playing(self.player.playing)
+        if self.player.loading and not track.is_radio:
             self.elapsed.set_text("Buffering…")
         self._syncing_marks = True
         self.rating.set_rating(track.rating or 0)
@@ -308,27 +497,54 @@ class PlayerBar(Gtk.Box):
         self._refresh_queue()
 
     def _on_position_changed(self, _player, position: float, duration: float) -> None:
+        current = self.player.current
+        if current is not None and current.is_radio:
+            return
         duration = float(duration or 0.0)
         if duration > 0 and abs(duration - self._duration) > 0.5:
             self._duration = duration
             self.total.set_text(format_duration(duration))
-        self.elapsed.set_text(format_duration(position))
-        if self._duration > 0:
-            self.seek.set_fraction(position / self._duration)
+        if not self._scrubbing:
+            self.elapsed.set_text(format_duration(position))
+            if self._duration > 0:
+                self.seek.set_fraction(position / self._duration)
+
+    def _on_seek_preview(self, _bar, fraction: float) -> None:
+        current = self.player.current
+        if self._duration <= 0 or (current is not None and current.is_radio):
+            return
+        if fraction < 0:
+            self._scrubbing = False
+            self.elapsed.remove_css_class("scrubbing")
+            self.elapsed.set_text(format_duration(self.player.position))
+            return
+        self._scrubbing = True
+        self.elapsed.add_css_class("scrubbing")
+        self.elapsed.set_text(format_duration(fraction * self._duration))
 
     def _on_queue_changed(self, _player) -> None:
         self._refresh_queue()
 
     def _on_loading_changed(self, _player, loading: bool) -> None:
+        current = self.player.current
+        if current is not None and current.is_radio:
+            self.seek.set_sensitive(False)
+            self.elapsed.set_text("")
+            return
         self.seek.set_sensitive(not loading and bool(self._duration))
         if loading:
             self.elapsed.set_text("Buffering…")
-        elif self.player.current is not None:
+        elif current is not None:
             self.elapsed.set_text("0:00")
 
     # -------------------------------------------------------------------- seek
 
     def _on_seek(self, _bar, fraction: float) -> None:
+        current = self.player.current
+        if current is not None and current.is_radio:
+            return
+        self._scrubbing = False
+        self.elapsed.remove_css_class("scrubbing")
         if self._duration > 0:
             self.elapsed.set_text(format_duration(fraction * self._duration))
         self.player.seek_fraction(fraction)
@@ -388,7 +604,7 @@ class PlayerBar(Gtk.Box):
             "one": "media-playlist-repeat-song-symbolic",
         }[mode]
         self.repeat_button.set_active(mode != "off")
-        self.repeat_button.set_child(Gtk.Image(icon_name=icon, pixel_size=16))
+        self.repeat_button.set_child(self._image(icon))
         labels = {"off": "Repeat off", "all": "Repeat all", "one": "Repeat one"}
         self.repeat_button.set_tooltip_text(labels[mode])
 
@@ -415,7 +631,7 @@ class PlayerBar(Gtk.Box):
         else:
             icon = "audio-volume-high-symbolic"
         self.volume_button.set_icon_name(icon)
-        self.mute_button.set_child(Gtk.Image(icon_name=icon, pixel_size=16))
+        self.mute_button.set_child(self._image(icon))
 
     # -------------------------------------------------------------------- queue
 
@@ -461,7 +677,7 @@ class PlayerBar(Gtk.Box):
             info.append(title)
             info.append(artist)
             box.append(info)
-            duration = Gtk.Label(label=track.duration_text)
+            duration = Gtk.Label(label="LIVE" if track.is_radio else track.duration_text)
             duration.add_css_class("dim-label")
             duration.add_css_class("caption")
             box.append(duration)

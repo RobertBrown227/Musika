@@ -13,13 +13,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import GLib, Graphene, Gtk, Pango
 
+from .. import radio
 from ..models import plural
 from .album_tile import album_artist_name
 from .cover import Cover
 
 # Long enough that suggestions appear when typing pauses, not between keys.
 DEBOUNCE_MS = 190
-LIMITS = {"artists": 3, "albums": 4, "songs": 5, "genres": 3, "playlists": 3}
+LIMITS = {"artists": 3, "albums": 4, "songs": 5, "genres": 3, "playlists": 3, "radio": 4}
 
 
 class GlobalSearch(Gtk.Box):
@@ -34,7 +35,7 @@ class GlobalSearch(Gtk.Box):
         self.add_css_class("global-search")
 
         self.entry = Gtk.SearchEntry()
-        self.entry.set_placeholder_text("Search songs, albums, artists")
+        self.entry.set_placeholder_text("Search songs, albums, artists, radio")
         self.entry.set_size_request(300, -1)
         self.entry.connect("search-changed", self._on_changed)
         self.entry.connect("activate", self._on_activate)
@@ -164,10 +165,21 @@ class GlobalSearch(Gtk.Box):
         tracks = db.search_tracks(query, LIMITS["songs"])
         genres = db.search_genres(query, LIMITS["genres"])
         playlists = db.search_playlists(query, LIMITS["playlists"])
+        stations = radio.search(query, LIMITS["radio"])
 
         self._clear_results()
         self.scroller.get_vadjustment().set_value(0)
         shown = 0
+        if stations:
+            self._section("Radio")
+            for station in stations:
+                self._row(
+                    title=station.name,
+                    subtitle=f"{station.network} · LIVE",
+                    art=station.logo,
+                    action=lambda s=station: self._play_radio(s),
+                )
+                shown += 1
         if artists:
             self._section("Artists")
             for artist in artists:
@@ -262,7 +274,7 @@ class GlobalSearch(Gtk.Box):
         content.set_valign(Gtk.Align.CENTER)
 
         if art is not None:
-            cover = Cover(self.library.covers, 34)
+            cover = Cover(self.library.covers, 34, async_load=True)
             cover.set_art(art)
             content.append(cover)
         elif icon:
@@ -318,6 +330,9 @@ class GlobalSearch(Gtk.Box):
 
     def _play(self, track) -> None:
         self.win.play_tracks([track], 0)
+
+    def _play_radio(self, station) -> None:
+        self.win.play_radio(station)
 
     def _on_activate(self, _entry) -> None:
         query = self.entry.get_text().strip()

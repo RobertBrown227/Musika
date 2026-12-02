@@ -110,7 +110,7 @@ class StreamSearchDialog(Adw.Dialog):
 
         threading.Thread(target=work, name="musika-stream-search", daemon=True).start()
 
-    def _on_closed(self) -> None:
+    def _on_closed(self, *_args) -> None:
         self._alive = False
 
     def _show_results(self, items: list[dict]) -> bool:
@@ -146,5 +146,5 @@ class StreamSearchDialog(Adw.Dialog):
 def present_stream_search(window, library, query: str, *, heading: str = "On YouTube") -> None:
     dialog = StreamSearchDialog(window, library, query, heading=heading)
     window._stream_dialog = dialog
-    dialog.connect("closed", lambda: setattr(window, "_stream_dialog", None))
+    dialog.connect("closed", lambda *_args: setattr(window, "_stream_dialog", None))
     dialog.present(window)

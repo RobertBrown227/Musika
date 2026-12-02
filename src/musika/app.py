@@ -58,9 +58,13 @@ def register_icon_path() -> None:
         Path(__file__).resolve().parent / "icons",
         Path("/usr/share/musika/icons"),
     ]
-    for path in candidates:
+    search = list(theme.get_search_path() or [])
+    for path in reversed(candidates):
         if path.is_dir():
-            theme.add_search_path(str(path))
+            value = str(path)
+            if value not in search:
+                search.insert(0, value)
+    theme.set_search_path(search)
 
 
 class MusikaApplication(Adw.Application):
@@ -83,6 +87,8 @@ class MusikaApplication(Adw.Application):
         self.player = Player(
             volume=float(self.config.get("volume") or 0.8),
             muted=bool(self.config.get("muted")),
+            equalizer_enabled=bool(self.config.get("equalizer_enabled")),
+            equalizer_bands=self.config.get("equalizer_bands") or None,
         )
         self.player.set_shuffle(bool(self.config.get("shuffle")))
         self.player.set_repeat(self.config.get("repeat") or "off")
@@ -117,6 +123,12 @@ class MusikaApplication(Adw.Application):
         self.config.set("muted", self.player.muted, save=False)
         self.config.set("shuffle", self.player.shuffle, save=False)
         self.config.set("repeat", self.player.repeat, save=False)
+        self.config.set("equalizer_enabled", self.player.equalizer_enabled, save=False)
+        self.config.set(
+            "equalizer_bands",
+            [round(value, 1) for value in self.player.equalizer_bands],
+            save=False,
+        )
         self.config.save()
         if self.service is not None:
             self.service.close()

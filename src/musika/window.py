@@ -26,13 +26,15 @@ from .views.artists import ArtistPage, ArtistsView
 from .views.assistant import AssistantPage
 from .views.genres import GenrePage, GenresView
 from .views.playlists import PlaylistPage, PlaylistsView
+from .views.radio import RadioView
 from .views.search import SearchView
 from .views.songs import SongsView
-from .views.common import icon_text_button
+from .views.common import available_icon, icon_text_button
 from .widgets.player_bar import PlayerBar
 
 NAV_ITEMS = (
     ("albums", "Albums", "view-grid-symbolic"),
+    ("radio", "Radio", "audio-radio-symbolic"),
     ("favourites", "Favourites", "emblem-favorite-symbolic"),
     ("biggrid", "Big Grid", "view-app-grid-symbolic"),
     ("compilations", "Compilations", "media-optical-symbolic"),
@@ -53,6 +55,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._current_view = "albums"
         self._stale_views: set[str] = set()
         self._assistant_page = None
+        self._equalizer_dialog = None
         self._mini = None
         self._tray = None
         self._quitting = False
@@ -92,6 +95,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "focus-search": self.focus_search,
             "toggle-sidebar": self._toggle_sidebar,
             "open-assistant": self.open_assistant,
+            "equalizer": self.open_equalizer,
             "ai-providers": self.open_providers,
             "mini-player": self.toggle_mini_player,
             "quit-app": self.quit_app,
@@ -124,6 +128,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         if app is not None:
             app.set_accels_for_action("win.focus-search", ["<Control>f"])
             app.set_accels_for_action("win.open-assistant", ["<Control>k"])
+            app.set_accels_for_action("win.equalizer", ["<Control>e"])
             app.set_accels_for_action("win.rescan", ["<Control>r"])
             app.set_accels_for_action("win.toggle-play", ["<Control>p"])
             app.set_accels_for_action("win.toggle-sidebar", ["F9"])
@@ -245,7 +250,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             box.set_margin_bottom(8)
             box.set_margin_start(10)
             box.set_margin_end(10)
-            icon = Gtk.Image(icon_name=icon_name)
+            icon = Gtk.Image(icon_name=available_icon(icon_name))
             icon.set_pixel_size(16)
             box.append(icon)
             text = Gtk.Label(label=label)
@@ -265,7 +270,11 @@ class MusikaWindow(Adw.ApplicationWindow):
         box.set_margin_bottom(8)
         box.set_margin_start(10)
         box.set_margin_end(10)
-        icon = Gtk.Image(icon_name="user-available-symbolic")
+        icon = Gtk.Image(
+            icon_name=available_icon(
+                "chat-symbolic", "user-available-symbolic", "comment-symbolic"
+            )
+        )
         icon.set_pixel_size(16)
         box.append(icon)
         text = Gtk.Label(label="Ask Musika")
@@ -339,6 +348,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # album tiles, 9k song rows) delayed the first frame by several seconds.
         self._view_factories = {
             "albums": lambda: AlbumsView(self, self.library, self.player),
+            "radio": lambda: RadioView(self, self.library, self.player),
             "biggrid": lambda: BigGridView(self, self.library, self.player),
             "favourites": lambda: FavouritesView(self, self.library, self.player),
             "compilations": lambda: AlbumsView(
@@ -386,8 +396,8 @@ class MusikaWindow(Adw.ApplicationWindow):
     # -------------------------------------------------------------------- views
 
     def show_view(self, name: str) -> None:
-        if name not in ("albums", "biggrid", "favourites", "compilations", "songs",
-                        "artists", "genres", "playlists"):
+        if name not in ("albums", "radio", "biggrid", "favourites", "compilations",
+                        "songs", "artists", "genres", "playlists"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -435,6 +445,20 @@ class MusikaWindow(Adw.ApplicationWindow):
         dialog = ProvidersDialog(self, self.library)
         dialog.present(self)
         self._providers_dialog = dialog
+
+    def open_equalizer(self) -> None:
+        from .widgets.equalizer import EqualizerDialog
+
+        if self._equalizer_dialog is not None:
+            self._equalizer_dialog.present(self)
+            return
+        dialog = EqualizerDialog(self, self.library, self.player)
+        dialog.connect("closed", self._on_equalizer_closed)
+        self._equalizer_dialog = dialog
+        dialog.present(self)
+
+    def _on_equalizer_closed(self, *_args) -> None:
+        self._equalizer_dialog = None
 
     def on_providers_saved(self, changed: int) -> None:
         self.toast("Assistant settings updated" if changed else "No changes")
@@ -577,6 +601,10 @@ class MusikaWindow(Adw.ApplicationWindow):
         if not tracks:
             return
         self.player.play_tracks(tracks, index)
+        self.player.play()
+
+    def play_radio(self, station) -> None:
+        self.player.play_tracks([station.to_track()], 0)
         self.player.play()
 
     def play_online(self, url: str) -> None:

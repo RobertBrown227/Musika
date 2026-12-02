@@ -82,10 +82,10 @@ class ArtistsView(Gtk.Box):
         self.reload()
 
     def reload(self) -> None:
-        self.store.remove_all()
         artists = self.library.db.artists()
-        for artist in artists:
-            self.store.append(ArtistItem(artist))
+        self.store.splice(
+            0, self.store.get_n_items(), [ArtistItem(artist) for artist in artists]
+        )
         self.count_label.set_text(plural(len(artists), "artist"))
 
     def _setup(self, _factory, list_item: Gtk.ListItem) -> None:

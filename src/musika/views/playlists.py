@@ -12,7 +12,15 @@ from ..models import format_total_duration, plural
 from ..widgets.cover import IconTile
 from ..widgets.global_search import GlobalSearch
 from ..widgets.track_row import TrackList
-from .common import dim_label, icon_text_button, prompt_text, scrolled_content, title_label, view_header
+from .common import (
+    available_icon,
+    dim_label,
+    icon_text_button,
+    prompt_text,
+    scrolled_content,
+    title_label,
+    view_header,
+)
 
 
 class PlaylistsView(Gtk.Box):
@@ -61,6 +69,7 @@ class PlaylistsView(Gtk.Box):
             return
         for playlist in playlists:
             row = Adw.ActionRow()
+            row.set_use_markup(False)
             row.set_title(playlist.name)
             row.set_subtitle(
                 f"{plural(playlist.track_count, 'song')} • {format_total_duration(playlist.duration)}"
@@ -151,7 +160,10 @@ class PlaylistPage(Adw.NavigationPage):
         spacer = Gtk.Box(hexpand=True)
         top.append(spacer)
 
-        refine_button = icon_text_button("Refine", "user-available-symbolic")
+        refine_button = icon_text_button(
+            "Refine",
+            available_icon("chat-symbolic", "user-available-symbolic", "comment-symbolic"),
+        )
         refine_button.add_css_class("pill")
         refine_button.set_tooltip_text(
             "Ask the assistant to suggest additions and removals for this playlist"

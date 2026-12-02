@@ -68,6 +68,23 @@ class DatabaseTest(unittest.TestCase):
         self.assertAlmostEqual(albums["Northern Lights"].duration, 380.0)
         self.assertEqual(albums["Northern Lights"].artist, "Aurora Fields")
 
+    def test_track_fields_round_trip_in_column_order(self):
+        # db.TRACK_COLUMNS is positional; this catches a column/dataclass drift.
+        track = self.db.tracks("title")[0]
+        self.assertEqual(track.title, "Drift")
+        self.assertEqual(track.artist, "Vela")
+        self.assertEqual(track.album, "Static Bloom")
+        self.assertEqual(track.genre, "Ambient")
+        self.assertEqual(track.year, 2023)
+        self.assertEqual(track.track_no, 1)
+        self.assertEqual(track.disc_no, 1)
+        self.assertAlmostEqual(track.duration, 240.0)
+        self.assertEqual(track.bitrate, 320000)
+        self.assertEqual(track.samplerate, 44100)
+        self.assertEqual(track.channels, 2)
+        self.assertEqual(track.size, 1000)
+        self.assertAlmostEqual(track.mtime, 10.0)
+
     def test_album_track_order(self):
         album = next(a for a in self.db.albums() if a.title == "Northern Lights")
         titles = [track.title for track in self.db.album_tracks(album.id)]

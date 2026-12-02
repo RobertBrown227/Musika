@@ -53,6 +53,7 @@ class ProvidersDialog(Adw.Dialog):
         opencode_group.add(self.binary_row)
 
         detected_row = Adw.ActionRow()
+        detected_row.set_use_markup(False)
         detected_row.set_title("Detected")
         detected_row.set_subtitle(detected or "Not found — install OpenCode or paste its path above")
         detected_row.set_activatable(False)

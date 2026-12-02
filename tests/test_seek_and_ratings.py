@@ -38,6 +38,13 @@ class SeekBarTest(unittest.TestCase):
         self.assertEqual(self.seen, [])
         self.assertAlmostEqual(self.bar.get_fraction(), 0.25)
 
+    def test_preview_signal_maps_pointer_to_fraction(self):
+        seen: list[float] = []
+        self.bar.connect("preview", lambda _b, value: seen.append(value))
+        self.bar._preview(100)
+        self.bar._on_leave(None)
+        self.assertEqual(seen, [0.5, -1.0])
+
 
 class RatingTest(unittest.TestCase):
     def setUp(self):

@@ -64,10 +64,16 @@ class Track:
     added_at: Optional[float] = None
     # Set for streamed (YouTube) tracks: the page URL the player resolves.
     stream_url: Optional[str] = None
+    # Radio stations use stream_url directly (MP3/HLS), not yt-dlp.
+    radio: bool = False
 
     @property
     def is_stream(self) -> bool:
         return bool(self.stream_url)
+
+    @property
+    def is_radio(self) -> bool:
+        return bool(self.radio)
 
     @property
     def duration_text(self) -> str:

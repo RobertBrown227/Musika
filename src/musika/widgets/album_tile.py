@@ -52,7 +52,7 @@ class AlbumTile(Gtk.Box):
         self.set_valign(Gtk.Align.START)
         self.set_tooltip_text(f"{album.title}\n{album_artist_name(album)}")
 
-        self.cover = Cover(covers, size)
+        self.cover = Cover(covers, size, async_load=True)
         self.append(self.cover)
 
         title = Gtk.Label(label=album.title)
@@ -102,7 +102,7 @@ class CompactAlbumTile(Gtk.Box):
         self.add_css_class("compact-album-tile")
         self.set_size_request(220, 64)
 
-        self.cover = Cover(covers, 56)
+        self.cover = Cover(covers, 56, async_load=True)
         self.cover.set_art(album.art_path)
         self.append(self.cover)
 

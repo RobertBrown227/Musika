@@ -74,14 +74,18 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
 CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id, position);
 """
 
+# Keep this order identical to the fields on models.Track: reads build the
+# dataclass positionally, which avoids a per-row dict for 9,000-song queries.
 TRACK_COLUMNS = """
-    t.id, t.path, t.title, t.artist_id, t.album_id, t.track_no, t.disc_no,
-    t.genre, t.subgenre, t.rating, t.favorite, t.year, t.duration, t.bitrate,
-    t.samplerate, t.channels,
-    t.size, t.mtime, t.added_at,
+    t.id, t.path, t.title,
+    ar.name     AS artist,
+    t.artist_id,
     al.title    AS album,
+    t.album_id,
     al.art_path AS art_path,
-    ar.name     AS artist
+    t.track_no, t.disc_no, t.genre, t.subgenre, t.rating, t.favorite, t.year,
+    t.duration, t.bitrate, t.samplerate, t.channels,
+    t.size, t.mtime, t.added_at
 """
 TRACK_JOINS = """
     FROM tracks t
@@ -441,7 +445,7 @@ class Database:
 
     @staticmethod
     def _track(row: sqlite3.Row) -> Track:
-        return Track(**{key: row[key] for key in row.keys()})
+        return Track(*row)
 
     @staticmethod
     def _album(row: sqlite3.Row) -> Album:

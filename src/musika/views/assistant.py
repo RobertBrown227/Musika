@@ -16,6 +16,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from ..assistant import PROJECT_ROOT, Assistant, find_opencode
 from ..widgets.global_search import GlobalSearch
+from .common import available_icon
 
 SUGGESTIONS = (
     "What's playing right now?",
@@ -98,7 +99,12 @@ class AssistantPage(Adw.NavigationPage):
         self.empty.set_margin_top(32)
         self.empty.set_margin_bottom(32)
 
-        icon = Gtk.Image(icon_name="user-available-symbolic", pixel_size=56)
+        icon = Gtk.Image(
+            icon_name=available_icon(
+                "chat-symbolic", "user-available-symbolic", "comment-symbolic"
+            ),
+            pixel_size=56,
+        )
         icon.add_css_class("dim-label")
         icon.set_halign(Gtk.Align.CENTER)
         self.empty.append(icon)

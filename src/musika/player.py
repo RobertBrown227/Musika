@@ -18,6 +18,10 @@ from gi.repository import GLib, GObject, Gst
 from .models import Track
 
 REPEAT_MODES = ("off", "all", "one")
+EQ_BANDS = 10
+EQ_MIN_DB = -24.0
+EQ_MAX_DB = 12.0
+EQ_FLAT = [0.0] * EQ_BANDS
 
 
 class Player(GObject.Object):
@@ -32,11 +36,22 @@ class Player(GObject.Object):
         "shuffle-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
         "repeat-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "loading-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+        "equalizer-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self, volume: float = 0.8, muted: bool = False) -> None:
+    def __init__(
+        self,
+        volume: float = 0.8,
+        muted: bool = False,
+        equalizer_enabled: bool = False,
+        equalizer_bands: Optional[Sequence[float]] = None,
+    ) -> None:
         super().__init__()
+        self._eq_bands = self._normalise_bands(equalizer_bands)
+        self._eq_enabled = bool(equalizer_enabled)
+        self._eq_element = None
+        self._eq_available = False
         self._queue: list[Track] = []
         self._pos = -1
         self._history: list[int] = []
@@ -76,6 +91,7 @@ class Player(GObject.Object):
         bus = self._playbin.get_bus()
         bus.add_signal_watch()
         bus.connect("message", self._on_bus_message)
+        self._setup_equalizer()
         self._apply_volume()
         self._tick_source = GLib.timeout_add(200, self._tick)
 
@@ -127,6 +143,18 @@ class Player(GObject.Object):
     @property
     def muted(self) -> bool:
         return self._muted
+
+    @property
+    def equalizer_available(self) -> bool:
+        return self._eq_available
+
+    @property
+    def equalizer_enabled(self) -> bool:
+        return self._eq_enabled and self._eq_available
+
+    @property
+    def equalizer_bands(self) -> list[float]:
+        return list(self._eq_bands)
 
     def play_tracks(self, tracks: Sequence[Track], start_index: int = 0) -> None:
         tracks = [track for track in tracks if track is not None]
@@ -204,6 +232,9 @@ class Player(GObject.Object):
         if track is None:
             self.stop()
             return
+        if track.is_radio:
+            self._start_radio(track)
+            return
         if track.stream_url:
             self._start_stream(track)
             return
@@ -220,6 +251,18 @@ class Player(GObject.Object):
         self.emit("position-changed", 0.0, self._duration)
 
     # ---------------------------------------------------------------- streaming
+
+    def _start_radio(self, track: Track) -> None:
+        """Play a live MP3 or HLS radio stream directly with playbin."""
+        self._stream_token += 1
+        self._set_loading(False)
+        self._duration = 0.0
+        self._playbin.set_state(Gst.State.READY)
+        self._playbin.set_property("uri", track.stream_url or "")
+        self._playbin.set_state(Gst.State.PLAYING)
+        self._playbin.set_property("volume", self._volume if not self._muted else 0.0)
+        self.emit("track-changed")
+        self.emit("position-changed", 0.0, 0.0)
 
     def _start_stream(self, track: Track) -> None:
         """Fetch a YouTube track into the cache off the main loop, then play it."""
@@ -387,6 +430,8 @@ class Player(GObject.Object):
     def seek(self, seconds: float) -> None:
         if self.current is None or self._stream_pending:
             return
+        if self.current.is_radio:
+            return
         seconds = max(0.0, min(seconds, max(self._duration, 0.0)))
         self._playbin.seek_simple(
             Gst.Format.TIME,
@@ -410,6 +455,64 @@ class Player(GObject.Object):
 
     def _apply_volume(self) -> None:
         self._playbin.set_property("volume", 0.0 if self._muted else self._volume)
+
+    # -------------------------------------------------------------- equalizer
+
+    def set_equalizer_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled) and self._eq_available
+        if enabled == self._eq_enabled:
+            return
+        self._eq_enabled = enabled
+        self._apply_equalizer()
+        self.emit("equalizer-changed")
+
+    def set_equalizer_bands(self, bands: Sequence[float]) -> None:
+        values = self._normalise_bands(bands)
+        if values == self._eq_bands:
+            return
+        self._eq_bands = values
+        self._apply_eq_bands()
+        self.emit("equalizer-changed")
+
+    @staticmethod
+    def _normalise_bands(bands: Optional[Sequence[float]]) -> list[float]:
+        values = []
+        for value in list(bands or [])[:EQ_BANDS]:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                number = 0.0
+            values.append(max(EQ_MIN_DB, min(EQ_MAX_DB, number)))
+        values.extend([0.0] * (EQ_BANDS - len(values)))
+        return values
+
+    def _setup_equalizer(self) -> None:
+        if self._playbin.find_property("audio-filter") is None:
+            return
+        element = Gst.ElementFactory.make("equalizer-10bands", "musika-eq")
+        if element is None:
+            return
+        self._eq_element = element
+        self._eq_available = True
+        self._apply_eq_bands()
+        self._apply_equalizer()
+
+    def _apply_equalizer(self) -> None:
+        if self._eq_element is None:
+            return
+        # None removes the filter entirely, so a disabled EQ costs no DSP.
+        self._playbin.set_property(
+            "audio-filter", self._eq_element if self._eq_enabled else None
+        )
+
+    def _apply_eq_bands(self) -> None:
+        element = self._eq_element
+        if element is None:
+            return
+        for index, value in enumerate(self._eq_bands):
+            prop = f"band{index}"
+            if element.find_property(prop) is not None:
+                element.set_property(prop, float(value))
 
     def set_shuffle(self, shuffle: bool) -> None:
         self._shuffle = bool(shuffle)
@@ -445,7 +548,7 @@ class Player(GObject.Object):
             if self._stream_pending:
                 return True
             current = self.current
-            if current is not None:
+            if current is not None and not current.is_radio:
                 ok, position = self._playbin.query_position(Gst.Format.TIME)
                 if ok:
                     self.emit("position-changed", position / Gst.SECOND, self._duration)

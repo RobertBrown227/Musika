@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import math
 import os
-import queue
 import random
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import gi
 
@@ -22,14 +20,13 @@ gi.require_version("Adw", "1")
 gi.require_version("GLib", "2.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
-gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Graphene, Gsk, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango
 
 from ..models import Album, plural
 from .common import dim_label, icon_text_button, title_label
 
-TILE = 170
+TILE = 168
 COLS = 48
 ROWS = 36
 EDGE_FRACTION = 0.12
@@ -50,15 +47,17 @@ class AlbumWall(Gtk.Widget):
         self._albums: list[Album] = []
         self._cells: list[int] = []
         self._textures: dict[int, Gdk.Texture | None] = {}
-        self._loaded: queue.Queue = queue.Queue(maxsize=64)
+        self._covers = library.covers
+        self._requested: set[int] = set()
         self._generation = 0
-        self._drain_source = 0
+        self._placed = False
+        self._ready = False
         self._offset = [0.0, 0.0]
         self._velocity = [0.0, 0.0]
         self._pointer = (0.0, 0.0)
         self._hover: tuple[int, int, int, Album] | None = None
-        self._ticking = False
-        self._last_frame = 0
+        self._tick_id = 0
+        self._last_frame = 0.0
         self._dragging = False
         self._drag_start = [0.0, 0.0]
         self._drag_sample = (0.0, 0.0, 0.0)
@@ -76,6 +75,8 @@ class AlbumWall(Gtk.Widget):
         self._label_background.parse("rgba(0.05, 0.05, 0.06, 0.92)")
         self._label_color = Gdk.RGBA()
         self._label_color.parse("rgb(255, 255, 255)")
+        self._placeholder_color = Gdk.RGBA()
+        self._placeholder_color.parse("rgba(0.55, 0.55, 0.60, 0.10)")
 
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self._on_motion)
@@ -109,20 +110,20 @@ class AlbumWall(Gtk.Widget):
         self._generation += 1
         self._albums = list(albums)
         self._textures.clear()
+        self._requested.clear()
         self._cells = []
         self._hover = None
         if self._albums:
             self._build_cells(seed=None if shuffle else 20261201)
-            self._start_preload(self._generation)
         self.queue_draw()
 
     def shuffle(self) -> None:
         if not self._albums:
             return
         self._generation += 1
+        self._requested.clear()
         self._build_cells(seed=time.time_ns())
         self._hover = None
-        self._start_preload(self._generation)
         self.queue_draw()
 
     def _build_cells(self, seed) -> None:
@@ -242,19 +243,22 @@ class AlbumWall(Gtk.Widget):
     # ------------------------------------------------------------- animation
 
     def _start_tick(self) -> None:
-        if not self._ticking:
-            self._ticking = True
-            self._last_frame = time.monotonic()
-            self._timer_source = GLib.timeout_add(16, self._on_tick)
+        if self._tick_id or not self.get_mapped():
+            return
+        self._last_frame = 0.0
+        self._tick_id = self.add_tick_callback(self._on_frame)
 
-    def _on_tick(self) -> bool:
-        now = time.monotonic()
-        delta = min(0.05, max(0.001, now - self._last_frame))
+    def _on_frame(self, _widget, frame_clock) -> bool:
+        # Frame-clock timing keeps panning locked to the compositor instead of
+        # a free-running 16 ms timeout, so motion stays smooth under load.
+        now = frame_clock.get_frame_time() / 1_000_000
+        if not self._last_frame:
+            self._last_frame = now
+        delta = min(0.05, max(1 / 240, now - self._last_frame))
         self._last_frame = now
 
         if self._dragging:
-            self._ticking = False
-            self._timer_source = 0
+            self._tick_id = 0
             return False
 
         if any(self._inertia):
@@ -283,8 +287,7 @@ class AlbumWall(Gtk.Widget):
             self.queue_draw()
             return True
 
-        self._ticking = False
-        self._timer_source = 0
+        self._tick_id = 0
         return False
 
     def _update_hover(self) -> None:
@@ -307,79 +310,48 @@ class AlbumWall(Gtk.Widget):
     def _texture(self, album: Album) -> Gdk.Texture | None:
         return self._textures.get(album.id)
 
-    @staticmethod
-    def _scale_crop(pixbuf, size: int):
-        width = pixbuf.get_width()
-        height = pixbuf.get_height()
-        if width <= 0 or height <= 0:
-            raise ValueError("invalid image")
-        scale = max(size / width, size / height)
-        new_width = max(size, int(round(width * scale)))
-        new_height = max(size, int(round(height * scale)))
-        scaled = pixbuf.scale_simple(new_width, new_height, GdkPixbuf.InterpType.BILINEAR)
-        offset_x = (new_width - size) // 2
-        offset_y = (new_height - size) // 2
-        return scaled.new_subpixbuf(offset_x, offset_y, size, size).copy()
-
-    def _start_preload(self, generation: int) -> None:
-        albums = list(self._albums)
-        if not albums:
+    def _request(self, album: Album) -> None:
+        """Decode this album's art in the background, once per generation."""
+        if album.id in self._textures or album.id in self._requested:
             return
-        first_cell: dict[int, int] = {}
-        for index, album_index in enumerate(self._cells):
-            first_cell.setdefault(album_index, index)
-        centre = (ROWS // 2) * COLS + COLS // 2
-        order = sorted(range(len(albums)), key=lambda i: abs(first_cell.get(i, 0) - centre))
+        self._requested.add(album.id)
+        generation = self._generation
 
-        def load(album: Album):
-            try:
-                pixbuf = GdkPixbuf.Pixbuf.new_from_file(album.art_path)
-                return album.id, self._scale_crop(pixbuf, TILE)
-            except Exception:
-                return album.id, None
-
-        def work() -> None:
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                for album_id, pixbuf in pool.map(load, [albums[i] for i in order]):
-                    if generation != self._generation:
-                        return
-                    try:
-                        self._loaded.put((generation, album_id, pixbuf), timeout=1.0)
-                    except queue.Full:
-                        return
-
-        import threading
-
-        threading.Thread(target=work, name="musika-wall-art", daemon=True).start()
-        if not self._drain_source:
-            self._drain_source = GLib.timeout_add(20, self._drain)
-
-    def _drain(self) -> bool:
-        changed = False
-        for _ in range(24):
-            try:
-                generation, album_id, pixbuf = self._loaded.get_nowait()
-            except queue.Empty:
-                break
+        def loaded(texture) -> None:
             if generation != self._generation:
-                continue
-            self._textures[album_id] = (
-                Gdk.Texture.new_for_pixbuf(pixbuf) if pixbuf is not None else None
-            )
-            changed = True
-        if changed:
+                return
+            self._textures[album.id] = texture
             self.queue_draw()
-        elif len(self._textures) >= len(self._albums):
-            self._drain_source = 0
-            return False
-        return True
+
+        self._covers.texture_async(album.art_path, TILE, loaded)
+
+    def _request_visible(self) -> None:
+        """Prefetch the viewport plus one tile of margin on every side."""
+        if not self._cells:
+            return
+        width = self.get_width()
+        height = self.get_height()
+        if width < 2 or height < 2:
+            return
+        ox, oy = self._offset
+        first_col = int(ox // TILE) - 1
+        first_row = int(oy // TILE) - 1
+        last_col = int((ox + width) // TILE) + 1
+        last_row = int((oy + height) // TILE) + 1
+        for row in range(first_row, last_row + 1):
+            for col in range(first_col, last_col + 1):
+                cell = (row % ROWS) * COLS + (col % COLS)
+                self._request(self._albums[self._cells[cell]])
 
     def _draw_tile(self, snapshot, album: Album, x: float, y: float, size: float) -> None:
-        texture = self._texture(album)
-        if texture is None:
-            return
         rect = Graphene.Rect()
         rect.init(x, y, size, size)
+        texture = self._texture(album)
+        if texture is None:
+            # A quiet block keeps the wall from looking like it has holes
+            # while the background decode is still running.
+            snapshot.append_color(self._placeholder_color, rect)
+            return
         snapshot.append_texture(texture, rect)
 
     def _draw_hover(self, snapshot) -> None:
@@ -388,6 +360,7 @@ class AlbumWall(Gtk.Widget):
         col, row, _cell, album = self._hover
         texture = self._texture(album)
         if texture is None:
+            self._request(album)
             return
 
         size = TILE * HOVER_SCALE
@@ -442,11 +415,16 @@ class AlbumWall(Gtk.Widget):
     def do_snapshot(self, snapshot) -> None:
         if not self._cells:
             return
+        if not self._ready:
+            self._initial_offset()
+            if not self._ready:
+                return
         width = self.get_width()
         height = self.get_height()
         if width < 2 or height < 2:
             return
 
+        self._request_visible()
         ox, oy = self._offset
         first_col = int(ox // TILE)
         first_row = int(oy // TILE)
@@ -467,15 +445,19 @@ class AlbumWall(Gtk.Widget):
     # ------------------------------------------------------------- lifecycle
 
     def _on_map(self, *_args) -> None:
-        GLib.idle_add(self._initial_offset)
+        if not self._placed:
+            self._placed = True
+            if self.get_width() >= 2 and self.get_height() >= 2:
+                self._initial_offset()
+            else:
+                GLib.idle_add(self._initial_offset)
         if not self._check_source:
             self._check_source = GLib.timeout_add(250, self._check_size)
 
     def _on_unmap(self, *_args) -> None:
-        if getattr(self, "_timer_source", 0):
-            GLib.source_remove(self._timer_source)
-            self._timer_source = 0
-        self._ticking = False
+        if self._tick_id:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
         if self._check_source:
             GLib.source_remove(self._check_source)
             self._check_source = 0
@@ -483,8 +465,13 @@ class AlbumWall(Gtk.Widget):
         self._inertia = [0.0, 0.0]
 
     def _initial_offset(self) -> bool:
-        self._offset[0] = max(0.0, (COLS * TILE - self.get_width()) / 2)
-        self._offset[1] = max(0.0, (ROWS * TILE - self.get_height()) / 2)
+        width, height = self.get_width(), self.get_height()
+        if width < 2 or height < 2:
+            GLib.timeout_add(50, self._initial_offset)
+            return False
+        self._offset[0] = max(0.0, (COLS * TILE - width) / 2)
+        self._offset[1] = max(0.0, (ROWS * TILE - height) / 2)
+        self._ready = True
         self.queue_draw()
         return False
 

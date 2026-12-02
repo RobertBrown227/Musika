@@ -53,6 +53,28 @@ Album pages end with **Find covers** and **Find live versions** buttons. They
 call `present_stream_search` in `src/musika/widgets/stream_dialog.py`, which
 searches YouTube directly and reuses the links card, without needing the AI.
 
+The player has a 10-band graphic equalizer (`equalizer-10bands`) attached
+through `playbin`'s `audio-filter`. `Player` owns the element and band values;
+`src/musika/widgets/equalizer.py` draws the dialog and handles built-in/user
+presets. The state lives in the `equalizer_*` config keys. Removing the filter
+(`audio-filter = None`) when disabled keeps the bypass path free of DSP.
+
+Cover art is loaded through `CoverStore.texture_async`, which decodes and scales
+on daemon workers and creates the GTK texture on the main loop. The album grid
+pages in 96 tiles at a time and the big grid only requests covers for the
+visible viewport plus a one-tile margin; keep those paths off the main thread
+when changing them.
+
+Live radio lives in `src/musika/radio.py` and `data/radio/`. The catalog is the
+RayDeehOh station list: 109 Global and BBC stations, with MP3 or HLS stream URLs
+and 128px logos. `RadioStation.to_track()` marks the resulting `Track` with
+`radio=True`; `Player._start_radio` hands the stream URL straight to `playbin`
+instead of using the YouTube download path. The Radio page is
+`src/musika/views/radio.py`; global search adds station rows. `tools/install-local.sh`
+copies `data/radio` to `~/.local/share/musika/radio`, which `radio_dir()` checks.
+Keep `data/radio/CREDITS.md` with the assets — the logos are trademarks used
+only for station identification.
+
 YouTube support lives in `src/musika/stream.py`. `yt-dlp` handles search
 (`ytsearch` plus the playlist-filtered results page). Playback does **not** hand
 a YouTube URL to GStreamer: YouTube's DASH audio cannot be seeked that way (m4a

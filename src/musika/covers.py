@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import queue
+import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import gi
 
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GdkPixbuf
+gi.require_version("GLib", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib
 
 ART_NAMES = ("cover", "folder", "front", "album", "artwork", "albumart")
 ART_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
@@ -46,55 +50,190 @@ def find_folder_art(directory: str) -> Optional[str]:
 
 
 class CoverStore:
-    """Loads art files and hands back square, cached textures/pixbufs."""
+    """Loads art files and hands back square, cached textures/pixbufs.
 
-    def __init__(self, root: Path, memory_limit: int = 160) -> None:
+    Small thumbnails are loaded on background threads through
+    :meth:`texture_async`, so opening a grid or list never decodes images on
+    the GTK main thread. Requests for the same file and size share one decode.
+    """
+
+    def __init__(self, root: Path, memory_limit: int = 160, workers: int = 3) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._limit = memory_limit
         self._cache: OrderedDict[tuple[str, int, float], GdkPixbuf.Pixbuf] = OrderedDict()
         self._textures: OrderedDict[tuple[str, int, float], Gdk.Texture] = OrderedDict()
+        self._failed: set[tuple[str, int, float]] = set()
+        self._pending: dict[tuple[str, int, float], list[Callable]] = {}
+        self._jobs: queue.Queue = queue.Queue()
+        self._generation = 0
+        for index in range(max(1, int(workers))):
+            thread = threading.Thread(
+                target=self._worker, name=f"musika-art-{index}", daemon=True
+            )
+            thread.start()
 
     def clear(self) -> None:
+        self._generation += 1
         self._cache.clear()
         self._textures.clear()
+        self._failed.clear()
+        self._pending.clear()
+
+    # ------------------------------------------------------------------ sync
 
     def pixbuf(self, art_path: Optional[str], size: int) -> Optional[GdkPixbuf.Pixbuf]:
+        key = self._key(art_path, size)
+        if key is None or key in self._failed:
+            return None
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
+        scaled = self._read_thumb(key, size)
+        if scaled is None:
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file(key[0])
+            except Exception:
+                self._failed.add(key)
+                return None
+            scaled = self._scale_crop(pixbuf, size)
+            self._write_thumb(key, size, scaled)
+        self._cache[key] = scaled
+        self._trim()
+        return scaled
+
+    def texture(self, art_path: Optional[str], size: int) -> Optional[Gdk.Texture]:
+        key = self._key(art_path, size)
+        if key is None or key in self._failed:
+            return None
+        texture = self._textures.get(key)
+        if texture is not None:
+            self._textures.move_to_end(key)
+            return texture
+        pixbuf = self.pixbuf(art_path, size)
+        if pixbuf is None:
+            return None
+        texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+        self._textures[key] = texture
+        self._trim()
+        return texture
+
+    # ----------------------------------------------------------------- async
+
+    def texture_async(
+        self,
+        art_path: Optional[str],
+        size: int,
+        callback: Callable[[Optional[Gdk.Texture]], None],
+    ) -> None:
+        """Call ``callback`` with a texture, decoding off the main thread.
+
+        Cache hits call back immediately; misses call back later from the GTK
+        main loop. Duplicate requests for the same file and size coalesce.
+        """
+        key = self._key(art_path, size)
+        if key is None or key in self._failed:
+            callback(None)
+            return
+        texture = self._textures.get(key)
+        if texture is not None:
+            self._textures.move_to_end(key)
+            callback(texture)
+            return
+        waiting = self._pending.get(key)
+        if waiting is not None:
+            waiting.append(callback)
+            return
+        self._pending[key] = [callback]
+        self._jobs.put((self._generation, key, size))
+
+    # --------------------------------------------------------------- workers
+
+    def _worker(self) -> None:
+        while True:
+            generation, key, size = self._jobs.get()
+            if generation != self._generation:
+                continue
+            scaled = self._read_thumb(key, size)
+            if scaled is None:
+                try:
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(key[0])
+                    scaled = self._scale_crop(pixbuf, size)
+                except Exception:
+                    scaled = None
+                else:
+                    self._write_thumb(key, size, scaled)
+            GLib.idle_add(self._finish, generation, key, scaled)
+
+    def _finish(
+        self,
+        generation: int,
+        key: tuple[str, int, float],
+        pixbuf: Optional[GdkPixbuf.Pixbuf],
+    ) -> bool:
+        if generation != self._generation:
+            return False
+        texture = None
+        if pixbuf is not None:
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            self._cache[key] = pixbuf
+            self._textures[key] = texture
+            self._trim()
+        else:
+            self._failed.add(key)
+        for callback in self._pending.pop(key, []):
+            try:
+                callback(texture)
+            except Exception:
+                pass
+        return False
+
+    # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _key(art_path: Optional[str], size: int) -> Optional[tuple[str, int, float]]:
         if not art_path:
             return None
         try:
             mtime = os.path.getmtime(art_path)
         except OSError:
             return None
-        key = (art_path, size, mtime)
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
-            return cached
-        try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file(art_path)
-        except Exception:
-            return None
-        scaled = self._scale_crop(pixbuf, size)
-        self._cache[key] = scaled
+        return (art_path, int(size), mtime)
+
+    def _trim(self) -> None:
         while len(self._cache) > self._limit:
             self._cache.popitem(last=False)
-        return scaled
+        while len(self._textures) > self._limit:
+            self._textures.popitem(last=False)
 
-    def texture(self, art_path: Optional[str], size: int) -> Optional[Gdk.Texture]:
-        pixbuf = self.pixbuf(art_path, size)
-        if pixbuf is None:
+    def _thumb_path(self, key: tuple[str, int, float], size: int) -> Path:
+        digest = hashlib.sha1(f"{key[0]}:{key[2]}".encode("utf-8")).hexdigest()
+        return self.root / "thumbs" / str(size) / f"{digest}.jpg"
+
+    def _read_thumb(
+        self, key: tuple[str, int, float], size: int
+    ) -> Optional[GdkPixbuf.Pixbuf]:
+        path = self._thumb_path(key, size)
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file(str(path))
+        except Exception:
             return None
-        key = (art_path or "", size, os.path.getmtime(art_path) if art_path else 0.0)
-        texture = self._textures.get(key)
-        if texture is None:
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-            self._textures[key] = texture
-            while len(self._textures) > self._limit:
-                self._textures.popitem(last=False)
-        else:
-            self._textures.move_to_end(key)
-        return texture
+
+    def _write_thumb(
+        self, key: tuple[str, int, float], size: int, pixbuf: GdkPixbuf.Pixbuf
+    ) -> None:
+        path = self._thumb_path(key, size)
+        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pixbuf.savev(str(tmp), "jpeg", ["quality"], ["88"])
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     @staticmethod
     def _scale_crop(pixbuf: GdkPixbuf.Pixbuf, size: int) -> GdkPixbuf.Pixbuf:

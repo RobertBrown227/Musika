@@ -20,6 +20,32 @@
   box-shadow: 0 4px 14px alpha(black, 0.18);
 }
 
+.radio-tile {
+  padding: 8px;
+  border-radius: 14px;
+  transition: background-color 140ms ease-out, box-shadow 160ms ease-out;
+}
+
+.radio-tile:hover {
+  background-color: alpha(@window_fg_color, 0.06);
+  box-shadow: 0 4px 14px alpha(black, 0.14);
+}
+
+.radio-tile.playing {
+  background-color: alpha(@accent_bg_color, 0.14);
+}
+
+.radio-tile.playing .body {
+  color: @accent_color;
+  font-weight: 600;
+}
+
+.radio-logo {
+  background-color: #ffffff;
+  border: 1px solid alpha(@borders, 0.55);
+  border-radius: 12px;
+}
+
 /* The grid needs a selectable FlowBox for clicks; hide its selection chrome. */
 flowbox > flowboxchild,
 flowbox > flowboxchild:selected,
@@ -66,7 +92,110 @@ listview.track-list > row:selected {
 
 .player-bar {
   background-color: @headerbar_bg_color;
+  background-image: linear-gradient(
+    to bottom,
+    alpha(@window_fg_color, 0.025),
+    transparent 72%
+  );
   border-top: 1px solid alpha(@borders, 0.7);
+}
+
+.player-time {
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.player-time.scrubbing {
+  color: @accent_color;
+}
+
+.live-dot {
+  color: #ff4d6d;
+  font-size: 9px;
+}
+
+.live-label {
+  color: #ff4d6d;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+button.player-cover {
+  padding: 0;
+  border-radius: 12px;
+  transition: box-shadow 180ms ease-out, background-color 140ms ease-out;
+}
+
+button.player-cover:hover {
+  background-color: transparent;
+  box-shadow: 0 5px 16px alpha(black, 0.16);
+}
+
+button.player-cover:active {
+  box-shadow: 0 2px 6px alpha(black, 0.18);
+}
+
+button.transport-button,
+button.utility-button {
+  padding: 0;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9999px;
+  background-color: transparent;
+  transition: background-color 140ms ease-out, box-shadow 180ms ease-out,
+    color 140ms ease-out;
+}
+
+button.utility-button {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+button.transport-button:hover,
+button.utility-button:hover {
+  background-color: alpha(@window_fg_color, 0.08);
+  box-shadow: 0 2px 9px alpha(black, 0.10);
+}
+
+button.transport-button:active,
+button.utility-button:active {
+  background-color: alpha(@window_fg_color, 0.14);
+  box-shadow: 0 1px 3px alpha(black, 0.14);
+}
+
+button.transport-button:checked {
+  color: @accent_color;
+  background-color: alpha(@accent_bg_color, 0.15);
+}
+
+button.transport-play {
+  padding: 0;
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 9999px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  box-shadow: 0 3px 12px alpha(@accent_bg_color, 0.30);
+  transition: box-shadow 200ms ease-out, background-color 160ms ease-out;
+}
+
+button.transport-play:hover {
+  box-shadow: 0 5px 20px alpha(@accent_bg_color, 0.42);
+}
+
+button.transport-play:active {
+  box-shadow: 0 1px 6px alpha(@accent_bg_color, 0.35);
+}
+
+button.transport-play.playing {
+  background-image: linear-gradient(135deg, #38d9ff, #ff54d2);
+  color: #ffffff;
+  box-shadow: 0 3px 16px alpha(#ff54d2, 0.35);
+}
+
+button.transport-play.playing:hover {
+  box-shadow: 0 5px 22px alpha(#ff54d2, 0.46);
 }
 
 .nav-list {

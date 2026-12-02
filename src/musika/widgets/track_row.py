@@ -46,7 +46,7 @@ class TrackRow(Gtk.Box):
         self.append(self.number_icon)
 
         if show_cover:
-            self.cover: Cover | None = Cover(covers, 40)
+            self.cover: Cover | None = Cover(covers, 40, async_load=True)
             self.append(self.cover)
         else:
             self.cover = None
@@ -221,9 +221,8 @@ class TrackList(Gtk.Box):
     def set_tracks(self, tracks: list[Track], *, empty_title: str | None = None,
                    empty_description: str | None = None) -> None:
         self._tracks = list(tracks)
-        self.store.remove_all()
-        for track in self._tracks:
-            self.store.append(TrackItem(track))
+        items = [TrackItem(track) for track in self._tracks]
+        self.store.splice(0, self.store.get_n_items(), items)
         if empty_title:
             self.empty.set_title(empty_title)
         if empty_description:

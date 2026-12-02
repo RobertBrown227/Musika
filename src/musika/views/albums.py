@@ -21,6 +21,12 @@ from ..widgets.stream_dialog import present_stream_search
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
 
+# The flow is filled in pages as the user scrolls. Building all 600+ tiles up
+# front costs a second of layout work even when only the first rows are seen.
+INITIAL_TILES = 96
+LOAD_BATCH = 96
+PREFETCH_PX = 600
+
 
 def compilation_summary(albums: list[Album]) -> str:
     tracks = sum(album.track_count for album in albums)
@@ -69,9 +75,12 @@ class AlbumsView(Gtk.Box):
         self.content.append(self.flow)
 
         self.scroller = scrolled_content(self.content)
+        self.scroller.get_vadjustment().connect("value-changed", self._on_scroll)
         self.append(self.scroller)
         self._generation = 0
-        self._pending: list[Album] = []
+        self._albums: list[Album] = []
+        self._next = 0
+        self._fill_target = 0
         self._fill_source = 0
         self.reload()
 
@@ -84,8 +93,27 @@ class AlbumsView(Gtk.Box):
             self.flow.remove(child)
         albums = self._albums_source()
         self.count_label.set_text(self._summary(albums))
-        self._pending = list(albums)
+        self._albums = list(albums)
+        self._next = 0
+        self._fill_target = min(len(self._albums), INITIAL_TILES)
         self._fill(self._generation)
+
+    def _near_bottom(self) -> bool:
+        adjustment = self.scroller.get_vadjustment()
+        upper = adjustment.get_upper()
+        if upper <= 0:
+            return False
+        return (
+            adjustment.get_value() + adjustment.get_page_size()
+            >= upper - PREFETCH_PX
+        )
+
+    def _on_scroll(self, _adjustment) -> None:
+        if self._next >= len(self._albums) or not self._near_bottom():
+            return
+        self._fill_target = min(len(self._albums), self._next + LOAD_BATCH)
+        if not self._fill_source:
+            self._fill_source = GLib.idle_add(self._fill, self._generation)
 
     def _fill(self, generation: int) -> bool:
         """Add tiles in time-boxed idle slices so the window keeps painting."""
@@ -93,10 +121,15 @@ class AlbumsView(Gtk.Box):
         if generation != self._generation:
             return False
         deadline = time.monotonic() + 0.008
-        while self._pending and time.monotonic() < deadline:
-            album = self._pending.pop(0)
+        while self._next < self._fill_target and time.monotonic() < deadline:
+            album = self._albums[self._next]
+            self._next += 1
             self.flow.append(AlbumTile(album, self.library.covers, self.win.open_album))
-        if self._pending:
+        if self._next < self._fill_target:
+            self._fill_source = GLib.idle_add(self._fill, generation)
+        elif self._next < len(self._albums) and self._near_bottom():
+            # A tall window may reveal the next page without a scroll event.
+            self._fill_target = min(len(self._albums), self._next + LOAD_BATCH)
             self._fill_source = GLib.idle_add(self._fill, generation)
         return False
 
@@ -152,7 +185,7 @@ class AlbumPage(Adw.NavigationPage):
         body.set_vexpand(True)
 
         hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
-        cover = Cover(library.covers, 190)
+        cover = Cover(library.covers, 190, async_load=True)
         cover.set_art(album.art_path)
         cover.add_css_class("album-hero-cover")
         cover.set_valign(Gtk.Align.START)

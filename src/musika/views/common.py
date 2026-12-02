@@ -6,8 +6,20 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gtk, Pango
+from gi.repository import Adw, Gdk, Gtk, Pango
+
+
+def available_icon(*names: str) -> str:
+    """Pick the first icon this theme actually provides."""
+    display = Gdk.Display.get_default()
+    if display is not None:
+        theme = Gtk.IconTheme.get_for_display(display)
+        for name in names:
+            if theme.has_icon(name):
+                return name
+    return names[0]
 
 
 def title_label(text: str, css: str = "title-2") -> Gtk.Label:

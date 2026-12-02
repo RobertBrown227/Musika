@@ -18,6 +18,7 @@ class ArtistAvatar(Gtk.Box):
         self._covers = covers
         self._size = size
         self._image_path: str | None = None
+        self._token = 0
 
         self.add_css_class("avatar-circle")
         self.set_size_request(size, size)
@@ -50,11 +51,31 @@ class ArtistAvatar(Gtk.Box):
         if image_path == self._image_path:
             return
         self._image_path = image_path
-        texture = self._covers.texture(image_path, self._size) if image_path else None
+        self._token += 1
+        token = self._token
+
+        if not image_path:
+            self._show_initials()
+            return
+        self._show_initials()
+        self._covers.texture_async(
+            image_path,
+            self._size,
+            lambda texture, token=token, path=image_path: self._apply(
+                texture, token, path
+            ),
+        )
+
+    def _apply(self, texture, token: int, path: str) -> None:
+        if token != self._token or path != self._image_path:
+            return
         if texture is not None:
             self._picture.set_paintable(texture)
             self._picture.set_visible(True)
             self._initials.set_visible(False)
         else:
-            self._picture.set_visible(False)
-            self._initials.set_visible(True)
+            self._show_initials()
+
+    def _show_initials(self) -> None:
+        self._picture.set_visible(False)
+        self._initials.set_visible(True)

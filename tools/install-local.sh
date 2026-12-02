@@ -15,6 +15,9 @@ sed "s|^Exec=musika$|Exec=${BIN_DIR}/musika|" \
     "$ROOT/data/musika.desktop" > "$APP_DIR/musika.desktop"
 
 cp -r "$ROOT/data/icons/hicolor" "${HOME}/.local/share/icons/"
+mkdir -p "${HOME}/.local/share/musika"
+rm -rf "${HOME}/.local/share/musika/radio"
+cp -r "$ROOT/data/radio" "${HOME}/.local/share/musika/"
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f "${HOME}/.local/share/icons/hicolor" || true
 fi
