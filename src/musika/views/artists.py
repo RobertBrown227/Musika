@@ -16,10 +16,11 @@ from ..widgets.actions import HoverActions
 from ..widgets.album_tile import AlbumTile
 from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.global_search import GlobalSearch
+from ..widgets.letter_popup import LetterPopup, index_for_scroll, initial_for
 from ..widgets.menus import artist_menu, present_entity_menu
 from ..ui_scale import Metrics
 from ..widgets.track_row import TrackList
-from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
+from .common import dim_label, icon_text_button, title_label, view_header
 
 
 class ArtistRow(Gtk.Box):
@@ -166,18 +167,52 @@ class ArtistsView(Gtk.Box):
         self.view.set_single_click_activate(True)
         self.view.add_css_class("artist-list")
         self.view.connect("activate", self._on_activate)
-        content.append(self.view)
         self.view.set_vexpand(True)
 
-        self.append(scrolled_content(content))
+        # The old layout nested this ListView inside the page ScrolledWindow,
+        # which stopped the virtualised list from scrolling past its first
+        # viewport. Give the list its own scroller, like TrackList.
+        self.scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self.scrolled.add_css_class("plain-scroll")
+        self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scrolled.set_child(self.view)
+        self.letter_popup = LetterPopup()
+        overlay = Gtk.Overlay(vexpand=True, hexpand=True)
+        overlay.set_child(self.scrolled)
+        overlay.add_overlay(self.letter_popup)
+        content.append(overlay)
+
+        clamp = Adw.Clamp()
+        clamp.set_maximum_size(1100)
+        clamp.set_tightening_threshold(980)
+        clamp.set_margin_top(18)
+        clamp.set_margin_bottom(18)
+        clamp.set_margin_start(24)
+        clamp.set_margin_end(24)
+        clamp.set_vexpand(True)
+        clamp.set_child(content)
+        self.append(clamp)
+        self.artists = []
+        self.scrolled.get_vadjustment().connect("value-changed", self._on_scroll)
         self.reload()
 
     def reload(self) -> None:
         artists = self.library.db.artists()
+        self.artists = artists
         self.store.splice(
             0, self.store.get_n_items(), [ArtistItem(artist) for artist in artists]
         )
         self.count_label.set_text(plural(len(artists), "artist"))
+
+    def _on_scroll(self, adjustment) -> None:
+        if not self.artists:
+            return
+        index = index_for_scroll(
+            adjustment.get_value(),
+            self.metrics.row_height + 4,
+            len(self.artists),
+        )
+        self.letter_popup.show_letter(initial_for(self.artists[index].name))
 
     def _setup(self, _factory, list_item: Gtk.ListItem) -> None:
         list_item.set_child(

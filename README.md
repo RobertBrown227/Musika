@@ -28,6 +28,14 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.2.1
+
+- **Long-list scrolling.** The Artists list now owns its own scroller, so it
+  keeps working past the first screenful instead of stopping mid-alphabet.
+- **Letter bubble.** The full Artists and Songs lists show a large current
+  letter while you scroll. Songs shows it for Title, Artist and Album sorts;
+  lists sorted by duration, year or date do not pretend to be alphabetical.
+
 ## New in V1.2
 
 - **Home.** The app now opens on **Home**, a front door built entirely from your
@@ -730,7 +738,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.2**. The same version is reported in **About Musika** and in
+Musika **1.2.1**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

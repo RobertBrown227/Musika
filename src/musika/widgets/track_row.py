@@ -16,6 +16,7 @@ from ..models import Track, TrackItem
 from ..ui_scale import Metrics
 from .actions import HoverActions
 from .cover import Cover
+from .letter_popup import LetterPopup, index_for_scroll, initial_for
 from .menus import present_entity_menu, track_menu
 
 
@@ -302,6 +303,7 @@ class TrackList(Gtk.Box):
         selectable: bool = False,
         empty_title: str = "No songs",
         empty_description: str = "Songs will appear here once your library has been scanned.",
+        letter_key: str | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.win = window
@@ -310,6 +312,7 @@ class TrackList(Gtk.Box):
         self.playlist_id = playlist_id
         self.show_cover = show_cover
         self.show_album = show_album
+        self.letter_key = letter_key
         self._tracks: list[Track] = []
 
         self.store = Gio.ListStore.new(TrackItem)
@@ -335,23 +338,29 @@ class TrackList(Gtk.Box):
             drop.connect("drop", self._on_drop)
             self.view.add_controller(drop)
 
-        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        scrolled.add_css_class("plain-scroll")
-        scrolled.set_child(self.view)
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self.scrolled.add_css_class("plain-scroll")
+        self.scrolled.set_child(self.view)
+        self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
         self.empty = self._build_empty(empty_title, empty_description)
 
         self.stack = Gtk.Stack(vexpand=True)
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.add_named(scrolled, "list")
+        self.stack.add_named(self.scrolled, "list")
         self.stack.add_named(self.empty, "empty")
+
+        self.letter_popup = LetterPopup()
+        self._list_overlay = Gtk.Overlay(vexpand=True, hexpand=True)
+        self._list_overlay.set_child(self.stack)
+        self._list_overlay.add_overlay(self.letter_popup)
 
         self._checked: set[int] = set()
         if self._multi:
             self._selection_bar = self._build_selection_bar()
             self.append(self._selection_bar)
-        self.append(self.stack)
+        self.append(self._list_overlay)
+        self.scrolled.get_vadjustment().connect("value-changed", self._on_letter_scroll)
 
     # ---------------------------------------------------------- selection bar
 
@@ -460,9 +469,29 @@ class TrackList(Gtk.Box):
 
     # ------------------------------------------------------------------- api
 
+    def set_letter_key(self, key: str | None) -> None:
+        """Group the letter bubble by ``title``, ``artist`` or ``album``."""
+        self.letter_key = key
+        if hasattr(self, "letter_popup"):
+            self.letter_popup.hide()
+
+    def _on_letter_scroll(self, adjustment) -> None:
+        if not self.letter_key or not self._tracks:
+            self.letter_popup.hide()
+            return
+        row_height = Metrics.from_config(self.library.config).row_height + 10
+        index = index_for_scroll(
+            adjustment.get_value(), row_height, len(self._tracks)
+        )
+        track = self._tracks[index]
+        value = getattr(track, self.letter_key, None)
+        self.letter_popup.show_letter(initial_for(value))
+
     def set_tracks(self, tracks: list[Track], *, empty_title: str | None = None,
                    empty_description: str | None = None, scroll: bool = True) -> None:
         self._tracks = list(tracks)
+        if hasattr(self, "letter_popup"):
+            self.letter_popup.hide()
         self._checked.clear()
         if hasattr(self, "_selection_bar"):
             self._selection_bar.set_reveal_child(False)

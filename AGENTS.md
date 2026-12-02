@@ -337,6 +337,21 @@ They are not part of the app and default to a dry run.
   the Listening dialog and Home mixes never append to the queue or start
   playback on their own. Enqueue from a click, play only from Play.
 
+## Long lists and the letter bubble
+
+- A virtualised `Gtk.ListView` must own its `Gtk.ScrolledWindow`; do **not**
+  nest it inside another page scroller. `ArtistsView` now uses the same pattern
+  as `TrackList` (header + clamped content + list scroller), which fixed the
+  list stopping after the first screenful.
+- `widgets/letter_popup.py` provides `LetterPopup`, `initial_for()` and
+  `index_for_scroll()`. `ArtistsView` connects its list adjustment to the
+  bubble; `TrackList` does the same when constructed with `letter_key` and
+  `SongsView` passes `title`, `artist` or `album` only. Other sort keys show no
+  bubble because the list is not alphabetical.
+- Row height is estimated from `Metrics.row_height` plus row padding; the bubble
+  is a display aid, not a precise index. It hides after `HIDE_AFTER_MS = 700`
+  and never receives input.
+
 ## Listening features
 
 - `history.py` listens to `track-changed`, `position-changed` and `stopped`.

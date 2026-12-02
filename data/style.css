@@ -968,6 +968,21 @@ progressbar.resume-progress progress {
   box-shadow: inset 0 0 0 2px @accent_color;
 }
 
+/* ---------------------------------------------------------- letter bubble */
+
+.letter-popup {
+  background-color: alpha(@window_fg_color, 0.10);
+  border-radius: 18px;
+  padding: 12px 24px;
+  box-shadow: 0 6px 24px alpha(black, 0.28);
+}
+
+.letter-popup-label {
+  font-size: 44px;
+  font-weight: 800;
+  color: @window_fg_color;
+}
+
 /* ----------------------------------------------------------- reduced motion */
 
 .reduced-motion .track-row,

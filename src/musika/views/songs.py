@@ -20,6 +20,7 @@ SORTS = (
     ("duration", "Longest first"),
     ("year", "Year"),
 )
+LETTER_SORTS = {"title", "artist", "album"}
 
 
 class SongsView(Gtk.Box):
@@ -63,7 +64,13 @@ class SongsView(Gtk.Box):
         self.append(header)
 
         self.track_list = TrackList(
-            window, library, player, show_cover=True, show_album=True, selectable=True
+            window,
+            library,
+            player,
+            show_cover=True,
+            show_album=True,
+            selectable=True,
+            letter_key=self.sort_key if self.sort_key in LETTER_SORTS else None,
         )
         self.track_list.connect("activate-track", self._on_activate)
         self.append(self.track_list)
@@ -80,6 +87,7 @@ class SongsView(Gtk.Box):
     def _set_sort(self, key: str) -> None:
         self.sort_key = key
         self.library.config.set("songs_sort", key)
+        self.track_list.set_letter_key(key if key in LETTER_SORTS else None)
         self.reload()
 
     def _on_activate(self, _list, track) -> None:
