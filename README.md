@@ -28,6 +28,37 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.2
+
+- **Home.** The app now opens on **Home**, a front door built entirely from your
+  own library: **Continue listening**, **Jump back in** (recent albums), **Made
+  for you** (mix cards), **Your playlists**, **Recently added** and **Favourite
+  artists**. Shelves scroll horizontally, respect the grid size, and disappear
+  when the library has nothing to put in them.
+- **Playback memory.** Musika saves the queue, the current song and how far into
+  it you got, and puts them back when you reopen the app — paused, at the saved
+  position. Nothing starts on its own; press play to carry on. Missing files and
+  streamed tracks are dropped from the restored queue rather than breaking it.
+- **Smart mixes.** **Made for you** builds **On repeat**, **Forgotten
+  favourites** (loved but untouched for 60 days), a **decade** mix and a **genre**
+  mix from your history, all computed locally. Mix cards use a 2×2 mosaic of
+  their artwork with a play overlay and a `⋯` menu, so a mix can be played,
+  queued or saved as a playlist. A library with tracks but little listening
+  history gets a **Your library** mix instead of an empty shelf.
+- **More like this.** The song menu queues ten related local tracks after the
+  current one, chosen from the same artist, genre and era while avoiding what you
+  just played.
+- **Suggested next.** The queue popover now suggests five tracks to follow the
+  queue, excluding the current song, anything already queued, recently played
+  songs and recent skips. It is a suggestion only: nothing is appended or played
+  until you click a song or **Queue all**.
+- **Listening / Ask Musika.** A sparkle button at the right of the player bar
+  opens a compact dialog with **Suggested next**, **More like this** and **Start a
+  mix** (which replaces the queue with a 30-track mix). These are instant and
+  need no OpenCode install or API key. **Ask Musika** is the optional part: it
+  sends the request to the assistant and renders the result as a card. If the
+  assistant is not configured or fails, the local suggestions stay put.
+
 ## New in V1.1
 
 - **Actions where you are.** Song and artist rows carry a heart, a single star
@@ -162,6 +193,23 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ## Features
 
+### Home and listening
+
+- **Home** — the default view: Continue listening, Jump back in, Made for you,
+  Your playlists, Recently added and Favourite artists, all read from the local
+  library. Empty sections are omitted, and a brand-new library shows the welcome
+  page instead.
+- **Mixes** — On repeat, Forgotten favourites, decade and genre mixes generated
+  from play counts, ratings, favourites and recent listening, with a library mix
+  as the fallback. Play, queue or save any mix as a playlist from its card.
+- **Playback memory** — the queue and position are saved as you listen and
+  restored paused on the next launch. Regular files only; radio and YouTube
+  streams are not remembered.
+- **Suggestions** — five **Suggested next** tracks in the queue popover and ten
+  **More like this** songs from the song menu, queued only when you ask. The
+  **Listening** dialog adds **Start a mix** and the optional **Ask Musika**
+  assistant, with the local suggestions always shown first.
+
 ### Library
 
 - **Scanning** — any number of folders, recursive, incremental (unchanged files
@@ -182,7 +230,7 @@ not own — it can look it up on YouTube and play it without leaving the app.
 - **Library health** — find tracks whose files have vanished and files that are
   byte-identical. Relink moved tracks without losing ratings or playlists;
   removing a row only changes the library, never the disk.
-- **Browse** — Albums, Radio, Favourites, History, Big Grid, Visualiser,
+- **Browse** — Home, Albums, Radio, Favourites, History, Big Grid, Visualiser,
   Compilations, Songs, Artists, Genres, Playlists and Library Health, all
   sharing one navigation stack, so opening an album and pressing back returns
   you exactly where you were.
@@ -619,13 +667,15 @@ src/musika/
   service.py               D-Bus controller for external tools
   api.py                   shared library/playback API (CLI + MCP)
   history.py               play counting from player signals
+  recommend.py             local mixes and listening suggestions
+  playback_state.py        saved queue/position, restored paused
   lyrics.py                LRC and embedded lyric parsing
   duplicates.py            byte-level duplicate grouping
   m3u.py                   M3U playlist import and export
   suggest.py               card payloads the assistant renders
   stream.py                YouTube search and audio caching via yt-dlp
   cli.py / mcp_server.py   automation front ends
-  views/                   albums, radio, favourites, history, big grid,
+  views/                   home, albums, radio, favourites, history, big grid,
                            visualiser, artists, songs, genres, playlists,
                            search, library health, assistant, AI providers
   widgets/                 cover, album tile, track list, player bar, seek bar,
@@ -680,7 +730,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.1**. The same version is reported in **About Musika** and in
+Musika **1.2**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

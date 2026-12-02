@@ -221,6 +221,14 @@ class RecommendTest(unittest.TestCase):
             self.assertTrue(mix.title)
             self.assertTrue(mix.subtitle)
 
+    def test_library_fallback_mix_on_a_fresh_library(self):
+        mixes = available_mixes(self.db)
+        keys = [mix.key for mix in mixes]
+        self.assertIn("library", keys)
+        library = next(mix for mix in mixes if mix.key == "library")
+        self.assertGreaterEqual(len(library.tracks), MIN_MIX_TRACKS)
+        self.assertEqual(library.title, "Your library")
+
     def test_decade_and_genre_mixes_follow_recent_plays(self):
         self.play_many(
             [("Aurora Fields", n) for n in range(1, 6)]

@@ -334,6 +334,10 @@ def mix_tracks(db, kind: str, *, limit: int = 30) -> list[Track]:
         return db.most_played(limit)[:limit]
     if key == "forgotten":
         return _forgotten_tracks(db, limit)
+    if key == "library":
+        tracks = [track for track in db.tracks(limit=2000) if _is_local(track)]
+        random.Random(20261202).shuffle(tracks)
+        return tracks[:limit]
     if key == "decade":
         decade = _recent_decade(seeds)
         if decade is None:
@@ -374,4 +378,17 @@ def available_mixes(db, *, limit: int = 4) -> list[Mix]:
         mixes.append(Mix(key=key, title=title, subtitle=subtitle, tracks=tuple(tracks)))
         if len(mixes) >= limit:
             break
+
+    if len(mixes) < limit:
+        # A new library has no history yet; Home still deserves a way in.
+        library = mix_tracks(db, "library", limit=30)
+        if len(library) >= MIN_MIX_TRACKS:
+            mixes.append(
+                Mix(
+                    key="library",
+                    title="Your library",
+                    subtitle="A fresh mix from your collection",
+                    tracks=tuple(library),
+                )
+            )
     return mixes

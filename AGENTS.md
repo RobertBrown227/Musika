@@ -41,13 +41,19 @@ model is chosen in the panel and stored as `assistant_model` in the app config.
 Prompts are sent to the selected model provider.
 
 Tool results that carry a `card` key are rendered as widgets in the chat rather
-than text — `show_tracks` (song list with Play/Queue), `propose_playlist`
+than text — `show_tracks` (song list with Play all/Queue all), `propose_playlist`
 (track list with a Save button; nothing is written until clicked),
 `propose_playlist_update` (Add/Remove sections with an Apply button for an
 existing playlist) and `find_online` (YouTube results that stream in the
 player). `src/musika/suggest.py` builds those payloads and
 `src/musika/widgets/assistant_cards.py` draws them. The agent prompt tells the
 model never to list songs in prose.
+
+The same assistant is reachable from **Ask Musika** in the player-bar Listening
+dialog (`widgets/listening_dialog.py`). That dialog computes its local
+suggestions first and only then offers the assistant, so it is useful with no
+OpenCode install and no API key. A failed run adds a status line and leaves the
+local rows alone.
 
 Album pages end with **Find covers** and **Find live versions** buttons. They
 call `present_stream_search` in `src/musika/widgets/stream_dialog.py`, which
@@ -238,13 +244,98 @@ They are not part of the app and default to a dry run.
 - **Grid metrics:** `ui_scale.py` is the single source for tile size, grid gaps,
   strip tiles, compact search tiles, row cover/height and the album column.
   `Metrics.from_config(config)` reads `grid_scale` (80–140%, persisted in
-  `config.json`). Albums, radio, favourites, artists, songs, playlists, history
-  and search consume it; the Big Grid and Visualiser do not. `window.metrics()`
-  exposes it, and `window.apply_grid_scale()` rebuilds the metric-dependent
-  views live. Preferences → Appearance has the **Grid size** row.
+  `config.json`). Home, albums, radio, favourites, artists, songs, playlists,
+  history and search consume it; the Big Grid and Visualiser do not.
+  `window.metrics()` exposes it, and `window.apply_grid_scale()` rebuilds the
+  metric-dependent views live — the list starts with `home`, and the Big Grid
+  and Visualiser are deliberately left out. Preferences → Appearance has the
+  **Grid size** row.
 - **Warning:** `TRACK_COLUMNS` is read positionally into `Track` (no per-row
   dict, for 9,000-song queries). Its order must match the `Track` field order
   after the DB-backed fields — append new fields at the end.
+
+## Home, mixes and suggestions
+
+- Home is the first sidebar item and the default view (`window._current_view =
+  "home"`). `views/home.py` builds every shelf in `reload()` from SQLite only:
+  Continue listening (`_resume_card`, built from the player's queue and
+  position), Jump back in
+  (`db.recent_albums`), Made for you (`recommend.available_mixes`), Your
+  playlists (`db.playlists`), Recently added (`db.recently_added_albums`) and
+  Favourite artists (`db.favorite_artists`). Empty shelves are omitted; a
+  library with no tracks shows the welcome page instead. Shelves are horizontal
+  `Gtk.ScrolledWindow`s with the `home-shelf` class, using `ui_scale.Metrics`.
+- `widgets/collection_card.py` draws `CollectionCard`, the 2×2 art mosaic used
+  for mix and playlist cards. `update(title, subtitle, art_paths, tracks)` is
+  the whole API; the play overlay plays the card's tracks and the `⋯` button is
+  the only permanent chrome. Album and artist shelves use `AlbumTile` and
+  `HomeArtistCard` instead.
+- Home is rebuilt by `window.apply_grid_scale()`; the Big Grid and Visualiser
+  keep their own scale and must never be rebuilt from Home or zoom changes.
+- `recommend.py` is the local recommendation engine: no assistant, no network,
+  no API key. Its output is deterministic for a library state (seeded RNG plus
+  a small jitter), and every path reads at most `MAX_POOL = 2000` tracks.
+  `mix_tracks()` knows `on_repeat` (`db.most_played`), `forgotten` (favourites or
+  four-star-plus, unplayed for `FORGOTTEN_DAYS = 60`), `decade` and `genre`
+  (from the last 30 seeds) and `library` (a shuffled all-local fallback).
+  Unknown kinds or missing history return `[]`.
+- `available_mixes(db, limit=4)` offers On repeat, Forgotten favourites, a
+  decade mix and a genre mix, skipping anything under `MIN_MIX_TRACKS = 8`, and
+  appends **Your library** when history is too thin. Home shows four.
+- `queue_suggestions(db, limit=5)` and `more_like(db, seed, limit=10)` exclude
+  the caller's ids and recent plays; `more_like` also excludes the seed and
+  `queue_suggestions` bans recent skips. Scoring adds
+  artist/genre/year/rating/favourite/play bonuses, penalises recent plays and
+  skips, and caps two tracks per artist and three per album.
+- Never call the assistant from `recommend.py`; the Listening dialog layers the
+  optional Ask Musika on top of the local lists.
+- **Suggestions never append or autoplay.** A track is queued only from an
+  explicit click — a row's Queue, **Queue all**, or **More like this** — and only
+  plays from Play. The same rule applies to mixes and restored queues.
+
+## Playback memory
+
+- `playback_state.py` owns `PlaybackState(library, player)`. It listens to
+  `queue-changed`, `track-changed`, `position-changed` and `stopped`, throttles
+  position saves to `POSITION_SAVE_SECONDS = 5`, and snapshots the queue ids,
+  index and position. `window.py` constructs it at startup, restores on
+  `GLib.idle_add`, and saves once more when the window closes.
+- State lives in the single-row `playback_state` table (`id = 1`, `queue` as a
+  JSON id list, `"index"`, `position`, `updated_at`), through
+  `Database.save_playback_state()` / `load_playback_state()` /
+  `clear_playback_state()`. An empty snapshot deletes the row.
+- `restore()` drops ids that are no longer in the library and filters out
+  streams and radio, clamps the index and position, then calls
+  `Player.restore_queue(tracks, index, position)`, which reconstructs the queue
+  **paused** and applies the seek after preroll. There is no autoplay; the
+  window toasts “Queue restored — press play to continue”.
+  `RESTORE_GRACE_SECONDS = 1` ignores the early position ticks so they cannot
+  overwrite the saved position before the seek lands.
+
+## Listening dialog and queue suggestions
+
+- The player-bar sparkle is `PlayerBar._build_listening_button`: a 34 px flat
+  circular `utility-button` with the tooltip “Listening suggestions · Ask
+  Musika”, placed before the queue button. It calls `window.open_listening()`,
+  which opens `widgets/listening_dialog.py` (`ListeningDialog`, an `Adw.Dialog`).
+- The dialog's local sections are computed from SQLite before anything remote:
+  **Suggested next** (5), **More like this** (8, for the current track) and
+  **Start a mix** (the `available_mixes` menu, which replaces the queue with a
+  30-track mix). Rows have Play and Queue; each section has **Queue all**.
+- **Ask Musika** is one `Assistant(self.library.config)` run with a context
+  prompt; the returned card renders inline. With no OpenCode install, model or
+  API key it only adds a short status message — the local rows stay usable.
+  This is the only part of the dialog that leaves the machine.
+- The queue popover's Suggested next (`player_bar._refresh_suggestions`) is
+  rebuilt lazily, keyed on `_queue_signature`, and only while the popover is
+  open. It asks `recommend.queue_suggestions` for five local tracks and
+  excludes the current song and everything queued.
+- The song menu's **More like this** (`widgets/menus.py`) calls
+  `recommend.more_like(..., limit=10)` and enqueues the result with
+  `player.enqueue(tracks, next_up=True)`.
+- Every suggestion surface is display-only until acted on: the queue popover,
+  the Listening dialog and Home mixes never append to the queue or start
+  playback on their own. Enqueue from a click, play only from Play.
 
 ## Listening features
 
@@ -282,6 +373,12 @@ the assistant-only card and streaming tools: `show_tracks`, `propose_playlist`,
 `propose_playlist_update`, `find_online`, `play_online`. Use the same ID-first
 workflow; every tool returns
 JSON text.
+
+`get_recent_plays` is MCP-only (the CLI has no equivalent). It returns
+`{"tracks": [...], "skipped": [...]}`, newest first, with `play_count` and
+`last_played` on each track; `limit` is coerced to 1–50. `TracksCard` renders the
+result with **Play all** and **Queue all**, and nothing is queued until one is
+clicked.
 
 Configuration for OpenCode: see `opencode.example.jsonc` or use
 
