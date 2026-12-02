@@ -93,6 +93,14 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id, position);
+
+CREATE TABLE IF NOT EXISTS playback_state (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    queue      TEXT NOT NULL DEFAULT '[]',
+    "index"    INTEGER NOT NULL DEFAULT 0,
+    position   REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0
+);
 """
 
 # Keep this order identical to the fields on models.Track: reads build the
@@ -348,6 +356,43 @@ class Database:
             )
             return [self._track(r) for r in rows]
 
+    def _albums_by_aggregate(self, aggregate: str, limit: int) -> list[Album]:
+        having = f"HAVING track_count > 0 AND MAX({aggregate}) IS NOT NULL"
+        sql = f"""
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            GROUP BY al.id
+            {having}
+            ORDER BY MAX({aggregate}) DESC, al.title COLLATE NOCASE
+            LIMIT ?
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql, (max(1, int(limit)),))]
+
+    def recent_albums(self, limit: int = 8) -> list[Album]:
+        """Albums whose tracks were played most recently, newest first."""
+        return self._albums_by_aggregate("t.last_played", limit)
+
+    def recently_added_albums(self, limit: int = 8) -> list[Album]:
+        """Albums by the newest track added_at, newest first."""
+        return self._albums_by_aggregate("t.added_at", limit)
+
+    def recent_skipped_ids(self, limit: int = 50) -> set[int]:
+        """Track ids from the most recent skip events, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT track_id FROM play_events WHERE skipped = 1"
+                " ORDER BY started_at DESC, id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            )
+            return {int(row["track_id"]) for row in rows}
+
     def clear_history(self) -> int:
         with self._lock:
             removed = self._conn.execute(
@@ -359,6 +404,46 @@ class Database:
             )
             self._conn.commit()
             return int(removed)
+
+    # -------------------------------------------------------- playback state
+
+    def save_playback_state(
+        self, track_ids: Sequence[int], index: int, position: float
+    ) -> None:
+        ids = [int(track_id) for track_id in track_ids]
+        index = max(0, min(int(index), len(ids) - 1)) if ids else 0
+        position = max(0.0, float(position))
+        with self._lock:
+            self._conn.execute(
+                'INSERT OR REPLACE INTO playback_state(id, queue, "index", position, updated_at)'
+                " VALUES(1, ?, ?, ?, ?)",
+                (json.dumps(ids), index, position, time.time()),
+            )
+            self._conn.commit()
+
+    def load_playback_state(self) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                'SELECT queue, "index", position, updated_at FROM playback_state WHERE id = 1'
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            ids = [int(track_id) for track_id in json.loads(row["queue"] or "[]")]
+        except (TypeError, ValueError):
+            ids = []
+        index = max(0, min(int(row["index"]), len(ids) - 1)) if ids else 0
+        return {
+            "track_ids": ids,
+            "index": index,
+            "position": float(row["position"] or 0.0),
+            "updated_at": float(row["updated_at"] or 0.0),
+        }
+
+    def clear_playback_state(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM playback_state")
+            self._conn.commit()
 
     def update_track_path(self, track_id: int, path: str) -> bool:
         """Point a track at a new file, keeping its id, art and playlists."""
@@ -668,6 +753,19 @@ class Database:
             )
         by_id = {row["id"]: self._track(row) for row in rows}
         return [by_id[i] for i in ids if i in by_id]
+
+    def tracks_for_years(self, start: int, end: int, limit: int | None = None) -> list[Track]:
+        """Tracks released between two years (inclusive), title order."""
+        sql = (
+            f"SELECT {TRACK_COLUMNS} {TRACK_JOINS}"
+            f" WHERE t.year BETWEEN ? AND ? ORDER BY {ORDER_CLAUSES['title']}"
+        )
+        params: tuple = (int(start), int(end))
+        if limit:
+            sql += " LIMIT ?"
+            params += (int(limit),)
+        with self._lock:
+            return [self._track(r) for r in self._conn.execute(sql, params)]
 
     def albums(self) -> list[Album]:
         sql = """

@@ -43,7 +43,9 @@ INSTRUCTIONS = (
     "propose_playlist_update to refine an existing playlist; the user applies the "
     "changes. show_tracks with exclude_playlist_id avoids suggesting songs a "
     "playlist already has. find_online searches YouTube for music that is not in "
-    "the library and play_online streams a link in the player."
+    "the library and play_online streams a link in the player. get_recent_plays "
+    "returns recent listens and skipped ids; call it before suggesting what to "
+    "play next."
 )
 
 
@@ -124,6 +126,16 @@ TOOLS: list[dict] = [
                 "limit": _int("Maximum results per category (default 50)."),
             },
             ["query"],
+        ),
+    },
+    {
+        "name": "get_recent_plays",
+        "description": (
+            "Songs played recently, newest first, with play counts, and the ids of "
+            "songs skipped lately. Call this before choosing what to play next."
+        ),
+        "inputSchema": _schema(
+            {"limit": _int("Recent plays to return (default 20, max 50).")}
         ),
     },
     {
@@ -417,6 +429,9 @@ def call_tool(api: MusicAPI, name: str, args: dict) -> Any:
         return api.genres()
     if name == "search_library":
         return api.search(str(args["query"]), int(args.get("limit", 50)))
+    if name == "get_recent_plays":
+        limit = args.get("limit", 20)
+        return api.recent_plays(20 if limit is None else int(limit))
     if name == "list_playlists":
         return api.playlists()
     if name == "get_playlist":

@@ -2,7 +2,7 @@
 
 Three shapes, all built from a plain dict (see musika.suggest):
 
-* tracks   — a list of songs with Play/Queue actions
+* tracks   — a list of songs with Play all/Queue all actions
 * playlist — a proposal that only becomes a playlist when the user saves it
 * links    — YouTube results that can be streamed inside the player
 """
@@ -182,7 +182,7 @@ class TracksCard(Gtk.Box):
             play = _button("Play all", "media-playback-start-symbolic", "suggested-action")
             play.connect("clicked", lambda _b: self._play(0))
             footer.append(play)
-            queue = _button("Queue", "list-add-symbolic")
+            queue = _button("Queue all", "list-add-symbolic")
             queue.connect("clicked", lambda _b: self._queue())
             footer.append(queue)
 

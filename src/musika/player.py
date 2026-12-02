@@ -19,6 +19,7 @@ from gi.repository import GLib, GObject, Gst
 from .models import Track
 
 REPEAT_MODES = ("off", "all", "one")
+RESTORE_PREROLL_MS = 400
 EQ_BANDS = 10
 EQ_MIN_DB = -24.0
 EQ_MAX_DB = 12.0
@@ -213,6 +214,77 @@ class Player(GObject.Object):
         self._rebuild_bag()
         self.emit("queue-changed")
         self._start_current()
+
+    def restore_queue(
+        self, tracks: Sequence[Track], start_index: int = 0, position: float = 0.0
+    ) -> None:
+        """Rebuild a saved queue paused at ``position``, without playing.
+
+        Playback memory restores what was playing when the app last closed; the
+        user presses play. Only local tracks are prepared here — the caller
+        filters streams and radio. ``position`` is applied once playbin has
+        prerolled, with a single retry if the seek does not stick.
+        """
+        tracks = [track for track in tracks if track is not None]
+        if not tracks:
+            self.clear_queue()
+            return
+        self._stream_token += 1
+        self._cancel_gapless()
+        self._set_loading(False)
+        self._queue = list(tracks)
+        self._errors = 0
+        self._history = []
+        self._pos = max(0, min(int(start_index), len(self._queue) - 1))
+        self._rebuild_bag()
+        self.emit("queue-changed")
+        self._prepare_restored(position)
+
+    def _prepare_restored(self, position: float) -> None:
+        track = self.current
+        if track is None:
+            return
+        self._set_playing(False)
+        self._duration = float(track.duration or 0.0)
+        if track.is_radio or track.stream_url or not os.path.exists(track.path):
+            # Nothing local to preroll; keep the row so the queue still shows.
+            self.emit("track-changed")
+            self.emit("position-changed", 0.0, self._duration)
+            return
+        self._playbin.set_state(Gst.State.READY)
+        self._playbin.set_property("uri", GLib.filename_to_uri(track.path, None))
+        self._playbin.set_property("volume", 0.0 if self._muted else self._volume)
+        self._playbin.set_state(Gst.State.PAUSED)
+        self.emit("track-changed")
+        self.emit("position-changed", 0.0, self._duration)
+        if position > 0:
+            GLib.timeout_add(RESTORE_PREROLL_MS, self._restore_seek, float(position), 1)
+
+    def _restore_seek(self, position: float, retries: int) -> bool:
+        """Seek a restored, paused queue to its saved position."""
+        if self.current is None or self._stream_pending:
+            return False
+        duration = self._duration
+        if duration <= 0:
+            ok, value = self._playbin.query_duration(Gst.Format.TIME)
+            if ok and value > 0:
+                duration = value / Gst.SECOND
+        target = max(0.0, float(position))
+        if duration > 0:
+            target = min(target, duration)
+        if target <= 0.0:
+            return False
+        ok, current = self._playbin.query_position(Gst.Format.TIME)
+        if ok and abs(current / Gst.SECOND - target) <= 1.0:
+            return False
+        self._playbin.seek_simple(
+            Gst.Format.TIME,
+            Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+            int(target * Gst.SECOND),
+        )
+        if retries > 0:
+            GLib.timeout_add(RESTORE_PREROLL_MS, self._restore_seek, target, retries - 1)
+        return False
 
     def enqueue(self, tracks: Sequence[Track], next_up: bool = False) -> None:
         tracks = [t for t in tracks if t is not None]

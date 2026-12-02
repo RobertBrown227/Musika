@@ -40,6 +40,27 @@ def record(path: str, **overrides) -> dict:
     return values
 
 
+def _label_texts(widget) -> list[str]:
+    """Every label string under a widget, for headless widget assertions."""
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    texts: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, Gtk.Label):
+            texts.append(node.get_text())
+        child = node.get_first_child()
+        while child is not None:
+            walk(child)
+            child = child.get_next_sibling()
+
+    walk(widget)
+    return texts
+
+
 class CardTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -227,8 +248,30 @@ class CardTest(unittest.TestCase):
             "propose_playlist_update",
             "find_online",
             "play_online",
+            "get_recent_plays",
         ):
             self.assertIn(name, names)
+
+    def test_recent_plays_tool_schema_and_dispatch(self):
+        tool = next(t for t in TOOLS if t["name"] == "get_recent_plays")
+        self.assertEqual(tool["inputSchema"]["type"], "object")
+        self.assertIn("limit", tool["inputSchema"]["properties"])
+
+        fake = mock.Mock()
+        fake.recent_plays.return_value = {"tracks": [], "skipped": []}
+        self.assertEqual(call_tool(fake, "get_recent_plays", {}), {"tracks": [], "skipped": []})
+        fake.recent_plays.assert_called_with(20)
+        call_tool(fake, "get_recent_plays", {"limit": 7})
+        fake.recent_plays.assert_called_with(7)
+
+    def test_queue_label_says_queue_all(self):
+        from musika.widgets.assistant_cards import TracksCard
+
+        window = mock.Mock()
+        card = TracksCard(window, self.api, {"track_ids": [t.id for t in self.db.tracks("title")]})
+        labels = _label_texts(card)
+        self.assertIn("Queue all", labels)
+        self.assertNotIn("Queue", labels)
 
 
 class ParseCardTest(unittest.TestCase):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from musika.api import MusicAPI, MusikaError
 from musika.config import Config
@@ -121,6 +122,57 @@ class ApiTest(unittest.TestCase):
     def test_search_rejects_empty_query(self):
         with self.assertRaises(MusikaError):
             self.api.search("  ")
+
+    def test_recent_plays_shape(self):
+        tracks = self.api.db.tracks("title")
+        self.api.db.record_play(tracks[2].id, 200.0, completed=True)
+        self.api.db.record_play(tracks[1].id, 30.0, completed=False)
+
+        result = self.api.recent_plays()
+        self.assertEqual(set(result), {"tracks", "skipped"})
+        self.assertEqual([t["title"] for t in result["tracks"]], ["First Light", "Polaris"])
+        first = result["tracks"][0]
+        self.assertEqual(first["play_count"], 1)
+        self.assertIsNotNone(first["last_played"])
+        self.assertIn("duration_text", first)
+        self.assertEqual(result["skipped"], [])
+
+    def test_recent_plays_caps_limit(self):
+        for track in self.api.db.tracks("title"):
+            self.api.db.record_play(track.id, 200.0, completed=True)
+
+        self.assertEqual(len(self.api.recent_plays(limit=1)["tracks"]), 1)
+        self.assertEqual(len(self.api.recent_plays(limit=0)["tracks"]), 1)
+        self.assertEqual(len(self.api.recent_plays(limit=999)["tracks"]), 3)
+
+    def test_recent_plays_uses_skip_ids_when_available(self):
+        tracks = self.api.db.tracks("title")
+        self.api.db.record_play(tracks[0].id, 5.0, skipped=True)
+        self.api.db.record_play(tracks[1].id, 200.0, completed=True)
+        calls = []
+
+        def recent_skipped_ids(limit=20):
+            calls.append(limit)
+            return [tracks[0].id]
+
+        with mock.patch.object(self.api.db, "recent_skipped_ids", recent_skipped_ids, create=True):
+            result = self.api.recent_plays(limit=5)
+
+        self.assertEqual(result["skipped"], [tracks[0].id])
+        self.assertEqual(calls, [5])
+        self.assertEqual([t["id"] for t in result["tracks"]], [tracks[1].id])
+
+    def test_recent_plays_tolerates_missing_skip_query(self):
+        db = mock.Mock()
+        db.recently_played.return_value = []
+        db.recent_skipped_ids = None
+        api = MusicAPI(self.api.config, db)
+        api._client = None
+        self.assertEqual(api.recent_plays(), {"tracks": [], "skipped": []})
+
+    def test_recent_plays_rejects_bad_limit(self):
+        with self.assertRaises(MusikaError):
+            self.api.recent_plays(limit="lots")
 
 
 if __name__ == "__main__":

@@ -244,6 +244,33 @@ class MusicAPI:
             "artists": [artist_payload(a) for a in self.db.search_artists(query, limit=limit)],
         }
 
+    def recent_plays(self, limit: int = 20) -> dict:
+        """Recently played songs, newest first, plus ids of songs skipped lately."""
+        try:
+            wanted = int(20 if limit is None else limit)
+        except (TypeError, ValueError):
+            raise MusikaError("Recent plays limit must be a whole number") from None
+        wanted = max(1, min(50, wanted))
+        tracks = []
+        for track in self.db.recently_played(wanted):
+            payload = track_payload(track)
+            payload["play_count"] = track.play_count
+            payload["last_played"] = track.last_played
+            tracks.append(payload)
+        return {"tracks": tracks, "skipped": self._recent_skipped_ids(wanted)}
+
+    def _recent_skipped_ids(self, limit: int) -> list[int]:
+        getter = getattr(self.db, "recent_skipped_ids", None)
+        if not callable(getter):
+            return []
+        try:
+            ids = getter(limit=limit)
+        except TypeError:
+            ids = getter()
+        except Exception:
+            return []
+        return [int(track_id) for track_id in ids]
+
     # ---------------------------------------------------------------- playlists
 
     def playlists(self) -> list[dict]:

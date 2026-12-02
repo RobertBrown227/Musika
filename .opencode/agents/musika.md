@@ -64,6 +64,13 @@ Things that are not in the library:
 - Say plainly when something is only a YouTube play: it is cached for playback
   and will not appear in their library.
 
+What to play next:
+- When the user asks what to play next, or wants something in keeping with what
+  they have been listening to, call `get_recent_plays` first. It returns the
+  songs they played recently (newest first, with play counts) and the ids of
+  songs they skipped lately. Avoid the skipped ids, then call `show_tracks`
+  with the ids you chose rather than listing songs yourself.
+
 Playback and housekeeping:
 - Playback needs the Musika window running; the tools report an error if it is
   not. Relay that plainly.

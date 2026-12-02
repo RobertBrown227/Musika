@@ -777,6 +777,197 @@ popover.search-popover > contents {
   background-color: alpha(@window_fg_color, 0.07);
 }
 
+/* ------------------------------------------------------------------- home */
+
+/* Shelves scroll horizontally inside scrolled_content(). The shelf carries a
+   little padding so hover shadows and focus rings are never clipped by the
+   scroller's viewport. */
+.home-shelf {
+  padding: 2px 2px 10px 2px;
+}
+
+.home-section {
+  padding: 0 0 10px 0;
+}
+
+.home-section-title {
+  font-size: 19px;
+  font-weight: 700;
+  padding: 0 2px;
+}
+
+scrolledwindow.home-scroller,
+scrolledwindow.home-scroller > viewport {
+  background: transparent;
+  background-color: transparent;
+}
+
+/* --------------------------------------------------------- collection card */
+
+/* Same footprint as .album-tile so mixes and playlists line up with albums. */
+.collection-card {
+  padding: 8px;
+  border-radius: 14px;
+  transition: background-color 120ms ease-out, box-shadow 140ms ease-out;
+}
+
+.collection-card:hover,
+.collection-card.hovered {
+  background-color: alpha(@window_fg_color, 0.06);
+  box-shadow: 0 4px 14px alpha(black, 0.18);
+}
+
+/* The 2x2 mosaic is a plain grid; Gtk.Overflow.HIDDEN in code does the clip. */
+.collection-art {
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.collection-play {
+  padding: 0;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.55);
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 120ms ease-out, background-color 120ms ease-out;
+}
+
+.collection-play image {
+  color: #ffffff;
+}
+
+.collection-play:hover {
+  background-color: alpha(black, 0.70);
+}
+
+.collection-play:active {
+  background-color: alpha(black, 0.80);
+}
+
+.collection-actions {
+  padding: 0;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.collection-actions .overflow-button {
+  background-color: alpha(black, 0.42);
+  border-radius: 9999px;
+  color: #ffffff;
+}
+
+.collection-actions .overflow-button:hover {
+  background-color: alpha(black, 0.62);
+}
+
+/* Reveal on the motion/focus class the card drives, and on plain :hover as a
+   fallback if the card only attaches the default controllers. The album-*
+   selectors cover a card that reuses the tile overlay vocabulary. */
+.collection-card.hovered .collection-play,
+.collection-card:hover .collection-play,
+.collection-card:focus-within .collection-play,
+.collection-card.hovered .collection-actions,
+.collection-card:hover .collection-actions,
+.collection-card:focus-within .collection-actions,
+.collection-card.hovered .album-play,
+.collection-card:hover .album-play,
+.collection-card:focus-within .album-play,
+.collection-card.hovered .album-actions,
+.collection-card:hover .album-actions,
+.collection-card:focus-within .album-actions {
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------ resume card */
+
+.resume-card {
+  padding: 12px;
+  border-radius: 14px;
+  background-color: alpha(@window_fg_color, 0.05);
+  border: 1px solid alpha(@borders, 0.6);
+}
+
+.resume-art {
+  border-radius: 10px;
+}
+
+.resume-title {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.resume-artist {
+  font-size: 14px;
+  opacity: 0.75;
+}
+
+.resume-meta {
+  font-size: 12px;
+  opacity: 0.62;
+}
+
+progressbar.resume-progress {
+  min-height: 4px;
+}
+
+progressbar.resume-progress trough {
+  min-height: 4px;
+  border-radius: 9999px;
+  background-color: alpha(@window_fg_color, 0.12);
+}
+
+progressbar.resume-progress progress {
+  min-height: 4px;
+  border-radius: 9999px;
+  background-color: @accent_bg_color;
+}
+
+/* --------------------------------------------------------------- listening */
+
+.listening-dialog {
+  min-width: 420px;
+  padding: 2px 0;
+}
+
+.listening-section {
+  padding: 8px 0 4px 0;
+}
+
+.listening-section-title {
+  font-size: 13px;
+  font-weight: 700;
+  opacity: 0.6;
+  padding: 2px 8px;
+}
+
+.listening-row {
+  padding: 4px 8px;
+  border-radius: 8px;
+  min-height: 44px;
+  transition: background-color 100ms ease-out;
+}
+
+.listening-row:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.listening-row.playing .body {
+  color: @accent_color;
+  font-weight: 600;
+}
+
+/* Focus rings for the new surfaces, same inset treatment as .album-tile. */
+
+.collection-card:focus,
+.collection-card:focus-visible,
+.listening-row:focus,
+.listening-row:focus-visible {
+  box-shadow: inset 0 0 0 2px @accent_color;
+}
+
 /* ----------------------------------------------------------- reduced motion */
 
 .reduced-motion .track-row,
@@ -787,6 +978,11 @@ popover.search-popover > contents {
 .reduced-motion .overflow-button,
 .reduced-motion .album-play,
 .reduced-motion .album-actions,
-.reduced-motion .favorite-button {
+.reduced-motion .favorite-button,
+.reduced-motion .collection-card,
+.reduced-motion .collection-play,
+.reduced-motion .collection-actions,
+.reduced-motion .resume-card,
+.reduced-motion .listening-row {
   transition: none;
 }

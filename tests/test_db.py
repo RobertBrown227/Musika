@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -423,3 +424,171 @@ class ArtistFavoriteTest(unittest.TestCase):
             columns = {row[1] for row in conn.execute("PRAGMA table_info(artists)")}
             conn.close()
             self.assertIn("favorite", columns)
+
+
+class PlaybackStateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/one.mp3", title="One"),
+                make_record("/music/two.mp3", title="Two"),
+            ]
+        )
+        self.ids = [track.id for track in self.db.tracks("title")]
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_empty_state_loads_as_none(self):
+        self.assertIsNone(self.db.load_playback_state())
+
+    def test_round_trip(self):
+        self.db.save_playback_state(self.ids, 1, 42.5)
+        state = self.db.load_playback_state()
+        self.assertIsNotNone(state)
+        self.assertEqual(state["track_ids"], self.ids)
+        self.assertEqual(state["index"], 1)
+        self.assertAlmostEqual(state["position"], 42.5)
+        self.assertGreater(state["updated_at"], 0)
+
+    def test_replacement_keeps_a_single_row(self):
+        self.db.save_playback_state(self.ids, 0, 5.0)
+        first = self.db.load_playback_state()
+        self.db.save_playback_state([self.ids[1]], 0, 9.0)
+        second = self.db.load_playback_state()
+        self.assertEqual(second["track_ids"], [self.ids[1]])
+        self.assertAlmostEqual(second["position"], 9.0)
+        self.assertGreaterEqual(second["updated_at"], first["updated_at"])
+
+    def test_index_and_position_are_clamped(self):
+        self.db.save_playback_state(self.ids, 99, -3.0)
+        state = self.db.load_playback_state()
+        self.assertEqual(state["index"], len(self.ids) - 1)
+        self.assertAlmostEqual(state["position"], 0.0)
+
+        self.db.save_playback_state([], 5, 10.0)
+        state = self.db.load_playback_state()
+        self.assertEqual(state["track_ids"], [])
+        self.assertEqual(state["index"], 0)
+
+    def test_clear_removes_the_state(self):
+        self.db.save_playback_state(self.ids, 0, 1.0)
+        self.db.clear_playback_state()
+        self.assertIsNone(self.db.load_playback_state())
+
+
+class RecentAlbumsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/first.mp3", title="First Light", duration=180.0),
+                make_record("/music/polaris.mp3", title="Polaris", track_no=2, duration=200.0),
+            ]
+        )
+        time.sleep(0.01)
+        self.db.upsert_tracks(
+            [
+                make_record(
+                    "/music/drift.mp3",
+                    title="Drift",
+                    album="Static Bloom",
+                    artist="Vela",
+                    albumartist="Vela",
+                    duration=240.0,
+                )
+            ]
+        )
+        self.by_title = {track.title: track for track in self.db.tracks("title")}
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_recent_albums_are_ordered_by_last_played(self):
+        self.db.record_play(self.by_title["First Light"].id, 100.0, completed=True)
+        time.sleep(0.01)
+        self.db.record_play(self.by_title["Drift"].id, 100.0, completed=True)
+
+        albums = self.db.recent_albums()
+        self.assertEqual([album.title for album in albums], ["Static Bloom", "Northern Lights"])
+        self.assertEqual(albums[0].artist, "Vela")
+        self.assertEqual(albums[0].track_count, 1)
+        self.assertAlmostEqual(albums[0].duration, 240.0)
+
+        northern = albums[1]
+        self.assertEqual(northern.artist, "Aurora Fields")
+        self.assertEqual(northern.track_count, 2)
+        self.assertAlmostEqual(northern.duration, 380.0)
+
+        self.assertEqual([album.title for album in self.db.recent_albums(limit=1)],
+                         ["Static Bloom"])
+
+    def test_recent_albums_ignore_unplayed_albums(self):
+        self.assertEqual(self.db.recent_albums(), [])
+        self.db.record_play(self.by_title["Polaris"].id, 100.0, completed=True)
+        self.assertEqual([album.title for album in self.db.recent_albums()],
+                         ["Northern Lights"])
+
+    def test_recently_added_albums_are_newest_first(self):
+        albums = self.db.recently_added_albums()
+        self.assertEqual([album.title for album in albums], ["Static Bloom", "Northern Lights"])
+        self.assertEqual([album.title for album in self.db.recently_added_albums(limit=1)],
+                         ["Static Bloom"])
+
+    def test_recent_skipped_ids_exclude_completed_plays(self):
+        self.db.record_play(self.by_title["First Light"].id, 3.0, skipped=True)
+        time.sleep(0.01)
+        self.db.record_play(self.by_title["Polaris"].id, 100.0, completed=True)
+        time.sleep(0.01)
+        self.db.record_play(self.by_title["Drift"].id, 3.0, skipped=True)
+
+        skipped = self.db.recent_skipped_ids()
+        self.assertEqual(
+            skipped, {self.by_title["First Light"].id, self.by_title["Drift"].id}
+        )
+        self.assertNotIn(self.by_title["Polaris"].id, skipped)
+        self.assertEqual(self.db.recent_skipped_ids(limit=1), {self.by_title["Drift"].id})
+
+
+class YearRangeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/old.mp3", title="Old", year=2019),
+                make_record("/music/mid.mp3", title="Mid", year=2021),
+                make_record("/music/new.mp3", title="New", year=2023),
+                make_record("/music/none.mp3", title="Undated", year=None),
+            ]
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_year_range_is_inclusive_and_title_ordered(self):
+        self.assertEqual(
+            [track.title for track in self.db.tracks_for_years(2021, 2023)],
+            ["Mid", "New"],
+        )
+        self.assertEqual(
+            [track.title for track in self.db.tracks_for_years(2019, 2021)],
+            ["Mid", "Old"],
+        )
+        self.assertEqual(
+            [track.title for track in self.db.tracks_for_years(2020, 2022)],
+            ["Mid"],
+        )
+        self.assertEqual(self.db.tracks_for_years(2024, 2030), [])
+
+    def test_year_range_limit(self):
+        self.assertEqual(
+            [track.title for track in self.db.tracks_for_years(2000, 2030, limit=2)],
+            ["Mid", "New"],
+        )
