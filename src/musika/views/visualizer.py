@@ -11,7 +11,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gtk, Pango
+gi.require_version("Gdk", "4.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from ..config import data_dir
 
@@ -78,6 +80,9 @@ class MilkdropView(Gtk.Box):
         self._mapped = False
         self._pending_preset = library.config.get("milkdrop_preset") or ""
         self._favourites = self._load_favourites()
+        self._auto_source = 0
+        self._fullscreen = False
+        self._saved_sidebar = True
 
         assets = milkdrop_dir()
         WebKit = _webkit()
@@ -170,6 +175,12 @@ class MilkdropView(Gtk.Box):
             "clicked", lambda _b: self._js("window.togglePresets()")
         )
         controls.append(self.presets_button)
+
+        self.fullscreen_button = self._control(
+            "view-fullscreen-symbolic", "Fullscreen"
+        )
+        self.fullscreen_button.connect("clicked", lambda _b: self.toggle_fullscreen())
+        controls.append(self.fullscreen_button)
         overlay.add_overlay(controls)
         self._controls = controls
         self._set_controls(False)
@@ -191,6 +202,11 @@ class MilkdropView(Gtk.Box):
         self.connect("map", self._on_map)
         self.connect("unmap", self._on_unmap)
         self._on_track_changed(player)
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
 
     # ------------------------------------------------------------------ setup
 
@@ -287,6 +303,7 @@ class MilkdropView(Gtk.Box):
                     f"window.setPlaying({str(self.player.playing).lower()})"
                 )
                 self._js("window.setRunning(true)")
+                self.apply_auto_advance()
         elif kind == "preset":
             name = str(payload.get("name") or "MilkDrop")
             self.preset_label.set_text(name)
@@ -299,6 +316,78 @@ class MilkdropView(Gtk.Box):
             self.error.set_text(str(payload.get("message") or "MilkDrop failed"))
             self.error.set_visible(True)
             self.loading.set_visible(False)
+
+    def reload_favourites(self) -> None:
+        self._favourites = self._load_favourites()
+        if self._ready:
+            self._js(
+                "window.setFavourites(" + json.dumps(self._favourites) + ")"
+            )
+
+    def apply_auto_advance(self) -> None:
+        if self._auto_source:
+            GLib.source_remove(self._auto_source)
+            self._auto_source = 0
+        try:
+            minutes = int(self.library.config.get("visualizer_auto_advance") or 0)
+        except (TypeError, ValueError):
+            minutes = 0
+        if minutes <= 0 or not self._ready or not self._mapped:
+            return
+
+        def advance() -> bool:
+            if self._mapped and self._ready:
+                self._js("window.nextPreset()")
+                return True
+            self._auto_source = 0
+            return False
+
+        self._auto_source = GLib.timeout_add_seconds(minutes * 60, advance)
+
+    # ------------------------------------------------------------- fullscreen
+
+    def toggle_fullscreen(self) -> None:
+        if self._fullscreen:
+            self.exit_fullscreen()
+        else:
+            self.enter_fullscreen()
+
+    def enter_fullscreen(self) -> None:
+        if self._fullscreen:
+            return
+        self._fullscreen = True
+        win = self.win
+        self._saved_sidebar = win.split.get_show_sidebar()
+        win.split.set_show_sidebar(False)
+        player_bar = getattr(win, "player_bar", None)
+        if player_bar is not None:
+            self._saved_player_bar = player_bar.get_visible()
+            player_bar.set_visible(False)
+        win.fullscreen()
+        self.fullscreen_button.set_icon_name("view-restore-symbolic")
+        self.fullscreen_button.set_tooltip_text("Exit fullscreen  ·  Esc")
+
+    def exit_fullscreen(self) -> None:
+        if not self._fullscreen:
+            return
+        self._fullscreen = False
+        win = self.win
+        win.unfullscreen()
+        win.split.set_show_sidebar(self._saved_sidebar)
+        player_bar = getattr(win, "player_bar", None)
+        if player_bar is not None:
+            player_bar.set_visible(getattr(self, "_saved_player_bar", True))
+        self.fullscreen_button.set_icon_name("view-fullscreen-symbolic")
+        self.fullscreen_button.set_tooltip_text("Fullscreen")
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_F11:
+            self.toggle_fullscreen()
+            return True
+        if keyval == Gdk.KEY_Escape and self._fullscreen:
+            self.exit_fullscreen()
+            return True
+        return False
 
     def _load_favourites(self) -> list[str]:
         stored = self.library.config.get("milkdrop_favourites") or []
@@ -349,9 +438,15 @@ class MilkdropView(Gtk.Box):
         if self._ready:
             self._js(f"window.setPlaying({str(self.player.playing).lower()})")
             self._js("window.setRunning(true)")
+            self.apply_auto_advance()
 
     def _on_unmap(self, *_args) -> None:
         self._mapped = False
+        if self._auto_source:
+            GLib.source_remove(self._auto_source)
+            self._auto_source = 0
+        if self._fullscreen:
+            self.exit_fullscreen()
         self.player.set_spectrum_enabled(False)
         if self._ready:
             self._js("window.setRunning(false)")

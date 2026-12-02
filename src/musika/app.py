@@ -89,6 +89,8 @@ class MusikaApplication(Adw.Application):
             muted=bool(self.config.get("muted")),
             equalizer_enabled=bool(self.config.get("equalizer_enabled")),
             equalizer_bands=self.config.get("equalizer_bands") or None,
+            replaygain_mode=str(self.config.get("replaygain_mode") or "off"),
+            gapless=bool(self.config.get("gapless_enabled", True)),
         )
         self.player.set_shuffle(bool(self.config.get("shuffle")))
         self.player.set_repeat(self.config.get("repeat") or "off")
@@ -129,6 +131,8 @@ class MusikaApplication(Adw.Application):
             [round(value, 1) for value in self.player.equalizer_bands],
             save=False,
         )
+        self.config.set("replaygain_mode", self.player.replaygain_mode, save=False)
+        self.config.set("gapless_enabled", self.player.gapless, save=False)
         self.config.save()
         if self.service is not None:
             self.service.close()

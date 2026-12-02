@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -50,7 +51,10 @@ CREATE TABLE IF NOT EXISTS tracks (
     channels   INTEGER,
     size       INTEGER,
     mtime      REAL,
-    added_at   REAL NOT NULL DEFAULT 0
+    added_at   REAL NOT NULL DEFAULT 0,
+    rg_track_gain REAL,
+    rg_track_peak REAL,
+    rg_album_gain REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album_id);
@@ -85,7 +89,8 @@ TRACK_COLUMNS = """
     al.art_path AS art_path,
     t.track_no, t.disc_no, t.genre, t.subgenre, t.rating, t.favorite, t.year,
     t.duration, t.bitrate, t.samplerate, t.channels,
-    t.size, t.mtime, t.added_at
+    t.size, t.mtime, t.added_at,
+    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain
 """
 TRACK_JOINS = """
     FROM tracks t
@@ -139,6 +144,9 @@ class Database:
             "subgenre": "TEXT COLLATE NOCASE",
             "rating": "INTEGER NOT NULL DEFAULT 0",
             "favorite": "INTEGER NOT NULL DEFAULT 0",
+            "rg_track_gain": "REAL",
+            "rg_track_peak": "REAL",
+            "rg_album_gain": "REAL",
         },
     }
 
@@ -392,13 +400,17 @@ class Database:
             rec.get("channels"),
             rec.get("size"),
             rec.get("mtime"),
+            rec.get("rg_track_gain"),
+            rec.get("rg_track_peak"),
+            rec.get("rg_album_gain"),
         )
         if existing:
             self._conn.execute(
                 """UPDATE tracks SET
                        title=?, artist_id=?, album_id=?, track_no=?, disc_no=?,
                        genre=?, subgenre=?, year=?, duration=?, bitrate=?, samplerate=?,
-                       channels=?, size=?, mtime=?
+                       channels=?, size=?, mtime=?,
+                       rg_track_gain=?, rg_track_peak=?, rg_album_gain=?
                    WHERE id = ?""",
                 values + (existing["id"],),
             )
@@ -407,8 +419,9 @@ class Database:
                 """INSERT INTO tracks
                        (title, artist_id, album_id, track_no, disc_no, genre, subgenre, year,
                         duration, bitrate, samplerate, channels, size, mtime,
+                        rg_track_gain, rg_track_peak, rg_album_gain,
                         path, added_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 values + (rec["path"], now),
             )
 
@@ -875,3 +888,87 @@ class Database:
                 (playlist_id, track_id),
             )
             self._conn.commit()
+
+    def move_playlist_track(self, playlist_id: int, from_index: int, to_index: int) -> bool:
+        """Move one playlist entry and renumber the rest in a single transaction."""
+        with self._lock:
+            rows = [
+                row["track_id"]
+                for row in self._conn.execute(
+                    "SELECT track_id FROM playlist_tracks"
+                    " WHERE playlist_id = ? ORDER BY position",
+                    (playlist_id,),
+                )
+            ]
+            if not (0 <= from_index < len(rows)):
+                return False
+            track_id = rows.pop(from_index)
+            to_index = max(0, min(int(to_index), len(rows)))
+            if to_index == from_index:
+                return False
+            rows.insert(to_index, track_id)
+            self._conn.executemany(
+                "UPDATE playlist_tracks SET position = ?"
+                " WHERE playlist_id = ? AND track_id = ?",
+                ((position, playlist_id, tid) for position, tid in enumerate(rows)),
+            )
+            self._conn.commit()
+            return True
+
+    def delete_track(self, track_id: int) -> None:
+        """Remove one track row without touching the file on disk."""
+        with self._lock:
+            self._conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            self._conn.execute(
+                "DELETE FROM albums WHERE id NOT IN"
+                " (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)"
+            )
+            self._conn.execute(
+                "DELETE FROM artists WHERE id NOT IN"
+                " (SELECT artist_id FROM tracks WHERE artist_id IS NOT NULL)"
+                " AND id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)"
+            )
+            self._conn.commit()
+            self._artist_ids.clear()
+            self._album_ids.clear()
+            self._load_caches()
+
+    def clear_library(self) -> int:
+        """Drop every scanned track, album and artist, keeping playlists."""
+        with self._lock:
+            removed = self._conn.execute("SELECT COUNT(*) AS n FROM tracks").fetchone()["n"]
+            self._conn.execute("DELETE FROM tracks")
+            self._conn.execute("DELETE FROM albums")
+            self._conn.execute("DELETE FROM artists")
+            self._conn.commit()
+            self._artist_ids.clear()
+            self._album_ids.clear()
+            return int(removed)
+
+    def missing_tracks(self) -> list[Track]:
+        """Tracks whose files have disappeared since the last scan."""
+        missing = []
+        for track in self.tracks():
+            try:
+                if not os.path.isfile(track.path):
+                    missing.append(track)
+            except OSError:
+                missing.append(track)
+        return missing
+
+    def duplicate_tracks(self) -> list[list[Track]]:
+        """Groups of tracks that look like the same recording."""
+        groups: dict[tuple, list[Track]] = {}
+        for track in self.tracks():
+            duration = round(float(track.duration or 0.0))
+            if duration <= 0:
+                continue
+            key = (
+                (track.title or "").casefold().strip(),
+                track.artist_id,
+                duration,
+            )
+            groups.setdefault(key, []).append(track)
+        result = [group for group in groups.values() if len(group) > 1]
+        result.sort(key=lambda group: (group[0].title or "").casefold())
+        return result

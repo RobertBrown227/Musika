@@ -5,11 +5,12 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from ..models import Track, TrackItem
 from .cover import Cover
@@ -198,10 +199,22 @@ class TrackList(Gtk.Box):
         self.factory.connect("bind", self._bind_row)
         self.factory.connect("unbind", self._unbind_row)
 
-        self.view = Gtk.ListView(model=Gtk.NoSelection(model=self.store), factory=self.factory)
-        self.view.set_single_click_activate(True)
+        self._multi = playlist_id is not None
+        if self._multi:
+            self.selection = Gtk.MultiSelection(model=self.store)
+        else:
+            self.selection = Gtk.NoSelection(model=self.store)
+        self.view = Gtk.ListView(model=self.selection, factory=self.factory)
+        # Multi-select is for editing playlists; single click should select
+        # there, not immediately start a track.
+        self.view.set_single_click_activate(not self._multi)
         self.view.add_css_class("track-list")
         self.view.connect("activate", self._on_activate)
+
+        if self._multi:
+            drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+            drop.connect("drop", self._on_drop)
+            self.view.add_controller(drop)
 
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.add_css_class("plain-scroll")
@@ -219,7 +232,7 @@ class TrackList(Gtk.Box):
     # ------------------------------------------------------------------- api
 
     def set_tracks(self, tracks: list[Track], *, empty_title: str | None = None,
-                   empty_description: str | None = None) -> None:
+                   empty_description: str | None = None, scroll: bool = True) -> None:
         self._tracks = list(tracks)
         items = [TrackItem(track) for track in self._tracks]
         self.store.splice(0, self.store.get_n_items(), items)
@@ -228,11 +241,28 @@ class TrackList(Gtk.Box):
         if empty_description:
             self.empty.set_description(empty_description)
         self.stack.set_visible_child_name("list" if self._tracks else "empty")
-        if self._tracks:
+        if self._tracks and scroll:
             self.view.scroll_to(0, Gtk.ListScrollFlags.NONE, None)
 
     def tracks(self) -> list[Track]:
         return list(self._tracks)
+
+    def selected_tracks(self) -> list[Track]:
+        if not self._multi:
+            return []
+        selection = self.selection.get_selection()
+        return [
+            track
+            for index, track in enumerate(self._tracks)
+            if selection.contains(index)
+        ]
+
+    def reload_playlist(self) -> None:
+        """Re-read this playlist from the database after an edit."""
+        if self.playlist_id is None:
+            return
+        self.set_tracks(self.library.db.playlist_tracks(self.playlist_id), scroll=False)
+        self.win.refresh_playlists()
 
     def _build_empty(self, title: str, description: str) -> Adw.StatusPage:
         page = Adw.StatusPage(
@@ -253,6 +283,11 @@ class TrackList(Gtk.Box):
     def _setup_row(self, _factory, list_item: Gtk.ListItem) -> None:
         row = TrackRow(self.player, self.library.covers, self.show_cover, self.show_album)
         row.set_context_callback(self._show_context_menu)
+        if self.playlist_id is not None:
+            source = Gtk.DragSource()
+            source.set_actions(Gdk.DragAction.MOVE)
+            source.connect("prepare", self._on_drag_prepare, row)
+            row.add_controller(source)
         list_item.set_child(row)
 
     def _bind_row(self, _factory, list_item: Gtk.ListItem) -> None:
@@ -260,6 +295,7 @@ class TrackList(Gtk.Box):
         row = list_item.get_child()
         if item is None or row is None:
             return
+        row.playlist_index = list_item.get_position()
         row.set_track(item.track, list_item.get_position() + 1)
 
     def _unbind_row(self, _factory, list_item: Gtk.ListItem) -> None:
@@ -279,6 +315,42 @@ class TrackList(Gtk.Box):
         item = self.store.get_item(position)
         if item is not None:
             self.emit("activate-track", item.track)
+
+    # ---------------------------------------------------------------- drag/drop
+
+    def _on_drag_prepare(self, _source, _x, _y, row):
+        index = getattr(row, "playlist_index", -1)
+        if not (0 <= index < len(self._tracks)):
+            return None
+        payload = str(index).encode()
+        return Gdk.ContentProvider.new_for_bytes(
+            "text/plain", GLib.Bytes.new(payload)
+        )
+
+    def _on_drop(self, _target, value, x: float, y: float) -> bool:
+        if self.playlist_id is None:
+            return False
+        try:
+            source = int(value if isinstance(value, str) else value.get_string())
+        except (TypeError, ValueError):
+            return False
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        list_item = (
+            widget.get_ancestor(Gtk.ListItem) if widget is not None else None
+        )
+        destination = (
+            list_item.get_position() if list_item is not None else len(self._tracks)
+        )
+        if destination > source:
+            destination -= 1
+        if destination == source:
+            return False
+        moved = self.library.db.move_playlist_track(
+            self.playlist_id, source, destination
+        )
+        if moved:
+            self.reload_playlist()
+        return bool(moved)
 
     # ----------------------------------------------------------- context menu
 
@@ -301,7 +373,16 @@ class TrackList(Gtk.Box):
                 submenu.append_item(item)
             section.append_submenu("Add to playlist", submenu)
         if self.playlist_id is not None:
-            section.append("Remove from this playlist", "ctx.remove")
+            selected = self.selected_tracks()
+            if len(selected) > 1:
+                section.append(f"Play {len(selected)} selected", "ctx.play-selected")
+                section.append(
+                    f"Remove {len(selected)} selected", "ctx.remove-selected"
+                )
+            else:
+                section.append("Remove from this playlist", "ctx.remove")
+            section.append("Move up", "ctx.move-up")
+            section.append("Move down", "ctx.move-down")
         if section.get_n_items():
             menu.append_section(None, section)
 
@@ -346,6 +427,10 @@ class TrackList(Gtk.Box):
             "add-playlist", lambda pid: self._add_to_playlist(pid, track), with_target=True
         )
         add_action("remove", lambda: self._remove_from_playlist(track))
+        add_action("play-selected", self._play_selected)
+        add_action("remove-selected", self._remove_selected)
+        add_action("move-up", lambda: self._move_track(track, -1))
+        add_action("move-down", lambda: self._move_track(track, 1))
         add_action("rate", lambda value: self._rate_track(row, track, value), with_target=True)
         add_action("favorite", lambda: self._toggle_favorite(row, track))
         add_action(
@@ -395,11 +480,34 @@ class TrackList(Gtk.Box):
         if self.playlist_id is None:
             return
         self.library.db.remove_from_playlist(self.playlist_id, track.id)
-        for index, item in enumerate(self.store):
-            if item.track.id == track.id:
-                self.store.remove(index)
-                break
-        self._tracks = [t for t in self._tracks if t.id != track.id]
-        if not self._tracks:
-            self.stack.set_visible_child_name("empty")
-        self.win.refresh_playlists()
+        self.reload_playlist()
+
+    def _play_selected(self) -> None:
+        tracks = self.selected_tracks()
+        if tracks:
+            self.win.play_tracks(tracks, 0)
+
+    def _remove_selected(self) -> None:
+        if self.playlist_id is None:
+            return
+        tracks = self.selected_tracks()
+        if not tracks:
+            return
+        for track in tracks:
+            self.library.db.remove_from_playlist(self.playlist_id, track.id)
+        self.reload_playlist()
+        self.win.toast(f"Removed {len(tracks)} songs from the playlist")
+
+    def _move_track(self, track: Track, delta: int) -> None:
+        if self.playlist_id is None:
+            return
+        index = next(
+            (i for i, item in enumerate(self._tracks) if item.id == track.id), None
+        )
+        if index is None:
+            return
+        target = max(0, min(len(self._tracks) - 1, index + delta))
+        if target == index:
+            return
+        if self.library.db.move_playlist_track(self.playlist_id, index, target):
+            self.reload_playlist()

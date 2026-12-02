@@ -6,6 +6,7 @@ import os
 import random
 import sys
 import threading
+import time
 from typing import Optional, Sequence
 
 import gi
@@ -47,6 +48,8 @@ class Player(GObject.Object):
         muted: bool = False,
         equalizer_enabled: bool = False,
         equalizer_bands: Optional[Sequence[float]] = None,
+        replaygain_mode: str = "off",
+        gapless: bool = True,
     ) -> None:
         super().__init__()
         self._eq_bands = self._normalise_bands(equalizer_bands)
@@ -54,6 +57,12 @@ class Player(GObject.Object):
         self._eq_element = None
         self._eq_available = False
         self._filter = None
+        self._rg_element = None
+        self._rg_mode = replaygain_mode if replaygain_mode in ("off", "track", "album") else "off"
+        self._gapless = bool(gapless)
+        self._gapless_pending = False
+        self._gapless_switch_at = 0.0
+        self._gapless_source = 0
         self._spectrum = None
         self._spectrum_available = False
         self._spectrum_enabled = False
@@ -96,6 +105,7 @@ class Player(GObject.Object):
         bus = self._playbin.get_bus()
         bus.add_signal_watch()
         bus.connect("message", self._on_bus_message)
+        self._playbin.connect("about-to-finish", self._on_about_to_finish)
         self._setup_equalizer()
         self._apply_volume()
         self._tick_source = GLib.timeout_add(200, self._tick)
@@ -161,6 +171,31 @@ class Player(GObject.Object):
     def equalizer_bands(self) -> list[float]:
         return list(self._eq_bands)
 
+    @property
+    def replaygain_mode(self) -> str:
+        return self._rg_mode
+
+    def set_replaygain_mode(self, mode: str) -> None:
+        mode = mode if mode in ("off", "track", "album") else "off"
+        if mode == self._rg_mode:
+            return
+        was_off = self._rg_mode == "off"
+        self._rg_mode = mode
+        if was_off or mode == "off":
+            # The element is only in the chain when enabled, so rebuild it.
+            self._build_audio_filter(mode != "off")
+            return
+        if self._rg_element is not None:
+            self._rg_element.set_property("album-mode", mode == "album")
+        self._apply_equalizer()
+
+    @property
+    def gapless(self) -> bool:
+        return self._gapless
+
+    def set_gapless(self, enabled: bool) -> None:
+        self._gapless = bool(enabled)
+
     def play_tracks(self, tracks: Sequence[Track], start_index: int = 0) -> None:
         tracks = [track for track in tracks if track is not None]
         if not tracks:
@@ -225,14 +260,22 @@ class Player(GObject.Object):
 
     def stop(self) -> None:
         self._stream_token += 1
+        self._cancel_gapless()
         self._set_loading(False)
         self._playbin.set_state(Gst.State.READY)
         self._set_playing(False)
         self.emit("position-changed", 0.0, self._duration)
 
+    def _cancel_gapless(self) -> None:
+        if self._gapless_source:
+            GLib.source_remove(self._gapless_source)
+            self._gapless_source = 0
+        self._gapless_pending = False
+
     def _start_current(self) -> None:
         self._stream_token += 1
         self._set_loading(False)
+        self._cancel_gapless()
         track = self.current
         if track is None:
             self.stop()
@@ -494,16 +537,25 @@ class Player(GObject.Object):
     def _setup_equalizer(self) -> None:
         if self._playbin.find_property("audio-filter") is None:
             return
+        self._build_audio_filter(self._rg_mode != "off")
+
+    def _build_audio_filter(self, include_gain: bool) -> None:
+        """(Re)build the filter bin; ReplayGain is only present when enabled."""
         conv_in = Gst.ElementFactory.make("audioconvert", "musika-eq-in")
         conv_out = Gst.ElementFactory.make("audioconvert", "musika-eq-out")
         equalizer = Gst.ElementFactory.make("equalizer-10bands", "musika-eq")
         spectrum = Gst.ElementFactory.make("spectrum", "musika-spectrum")
+        gain = Gst.ElementFactory.make("rgvolume", "musika-replaygain") if include_gain else None
         if conv_in is None or conv_out is None:
             return
-        if equalizer is None and spectrum is None:
+        if equalizer is None and spectrum is None and gain is None:
             return
 
+        self._rg_element = gain
         chain = [conv_in]
+        if gain is not None:
+            gain.set_property("album-mode", self._rg_mode == "album")
+            chain.append(gain)
         if equalizer is not None:
             self._eq_element = equalizer
             self._eq_available = True
@@ -514,7 +566,7 @@ class Player(GObject.Object):
             spectrum.set_property("bands", 48)
             spectrum.set_property("threshold", -80.0)
             spectrum.set_property("interval", 50 * Gst.MSECOND)
-            spectrum.set_property("post-messages", False)
+            spectrum.set_property("post-messages", self._spectrum_enabled)
             spectrum.set_property("multi-channel", False)
             chain.append(spectrum)
         chain.append(conv_out)
@@ -550,9 +602,13 @@ class Player(GObject.Object):
     def _apply_equalizer(self) -> None:
         if self._filter is None:
             return
-        # Audio only passes through the filter chain when the EQ or the
-        # visualizer is actually in use; otherwise playbin bypasses it.
-        active = self._eq_enabled or self._spectrum_enabled
+        # Audio only passes through the filter chain when the EQ, ReplayGain
+        # or the visualizer is actually in use; otherwise playbin bypasses it.
+        active = (
+            self._eq_enabled
+            or self._spectrum_enabled
+            or (self._rg_mode != "off" and self._rg_element is not None)
+        )
         self._playbin.set_property("audio-filter", self._filter if active else None)
 
     def _apply_eq_bands(self) -> None:
@@ -609,6 +665,54 @@ class Player(GObject.Object):
             sys.stderr.flush()
         return True
 
+    def _on_about_to_finish(self, _playbin) -> None:
+        """Prime the next local file so playbin continues without a gap."""
+        if not self._gapless or self._stream_pending or self._gapless_pending:
+            return
+        current = self.current
+        if current is None or current.is_radio or current.stream_url:
+            return
+        if self._repeat == "one":
+            index = self._pos
+        else:
+            index = self._next_index()
+        if index is None or not (0 <= index < len(self._queue)):
+            return
+        upcoming = self._queue[index]
+        if upcoming.is_radio or upcoming.stream_url:
+            return
+        if not os.path.exists(upcoming.path):
+            return
+        if self._gapless_source:
+            GLib.source_remove(self._gapless_source)
+            self._gapless_source = 0
+        self._gapless_pending = True
+        self._gapless_switch_at = time.monotonic()
+        self._playbin.set_property("uri", GLib.filename_to_uri(upcoming.path, None))
+        # Keep the UI on the current track until the boundary actually arrives.
+        ok, position = self._playbin.query_position(Gst.Format.TIME)
+        remaining = 0.05
+        if ok and self._duration > 0:
+            remaining = max(0.05, self._duration - position / Gst.SECOND)
+        self._gapless_source = GLib.timeout_add(
+            int(remaining * 1000), self._on_gapless_started, index
+        )
+
+    def _on_gapless_started(self, index: int) -> bool:
+        self._gapless_source = 0
+        if not self._gapless_pending:
+            return False
+        self._gapless_pending = False
+        if index != self._pos and 0 <= index < len(self._queue):
+            self._history.append(self._pos)
+            self._pos = index
+        if 0 <= index < len(self._queue):
+            track = self._queue[index]
+            self._duration = float(track.duration or 0.0)
+            self.emit("track-changed")
+            self.emit("position-changed", 0.0, self._duration)
+        return False
+
     def _on_bus_message(self, _bus, message: Gst.Message) -> None:
         if message.type == Gst.MessageType.EOS:
             # Never change pipeline state from inside a bus callback: the
@@ -637,6 +741,11 @@ class Player(GObject.Object):
                     self.emit("spectrum", levels)
 
     def _handle_eos(self) -> bool:
+        # A gapless switch already moved the pipeline to the next file; the
+        # previous stream's EOS arrives just afterwards and must not skip it.
+        if time.monotonic() - self._gapless_switch_at < 2.0:
+            self._gapless_switch_at = 0.0
+            return False
         self.next(user=False)
         return False
 
@@ -650,6 +759,7 @@ class Player(GObject.Object):
         return False
 
     def shutdown(self) -> None:
+        self._cancel_gapless()
         if self._tick_source:
             GLib.source_remove(self._tick_source)
             self._tick_source = 0

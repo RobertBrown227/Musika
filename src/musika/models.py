@@ -66,6 +66,10 @@ class Track:
     stream_url: Optional[str] = None
     # Radio stations use stream_url directly (MP3/HLS), not yt-dlp.
     radio: bool = False
+    # ReplayGain tags in dB (track/album) and the track peak (0..1+).
+    rg_track_gain: Optional[float] = None
+    rg_track_peak: Optional[float] = None
+    rg_album_gain: Optional[float] = None
 
     @property
     def is_stream(self) -> bool:

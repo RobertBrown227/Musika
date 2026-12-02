@@ -6,8 +6,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Adw, Gio, GLib, Gtk
 
+from .. import m3u
 from ..models import format_total_duration, plural
 from ..widgets.cover import IconTile
 from ..widgets.global_search import GlobalSearch
@@ -145,8 +148,28 @@ class PlaylistPage(Adw.NavigationPage):
         delete_button.add_css_class("flat")
         delete_button.set_tooltip_text("Delete playlist")
         delete_button.connect("clicked", lambda _b: self._delete(name))
+
+        group = Gio.SimpleActionGroup()
+        import_action = Gio.SimpleAction.new("import", None)
+        import_action.connect("activate", lambda _a, _p: self._import_m3u())
+        group.add_action(import_action)
+        export_action = Gio.SimpleAction.new("export", None)
+        export_action.connect("activate", lambda _a, _p: self._export_m3u(name))
+        group.add_action(export_action)
+        self.insert_action_group("playlist", group)
+
+        file_menu = Gio.Menu()
+        file_menu.append("Import M3U…", "playlist.import")
+        file_menu.append("Export M3U…", "playlist.export")
+        file_button = Gtk.MenuButton()
+        file_button.set_icon_name("document-open-symbolic")
+        file_button.add_css_class("flat")
+        file_button.set_tooltip_text("Playlist file")
+        file_button.set_menu_model(file_menu)
+
         header.pack_end(delete_button)
         header.pack_end(rename_button)
+        header.pack_end(file_button)
 
         tracks = library.db.playlist_tracks(playlist_id)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -173,10 +196,14 @@ class PlaylistPage(Adw.NavigationPage):
 
         play_button = icon_text_button("Play", "media-playback-start-symbolic", suggested=True)
         play_button.add_css_class("pill")
-        play_button.connect("clicked", lambda _b: window.play_tracks(tracks, 0))
+        play_button.connect(
+            "clicked", lambda _b: window.play_tracks(self.track_list.tracks(), 0)
+        )
         shuffle_button = icon_text_button("Shuffle", "media-playlist-shuffle-symbolic")
         shuffle_button.add_css_class("pill")
-        shuffle_button.connect("clicked", lambda _b: window.play_shuffled(tracks))
+        shuffle_button.connect(
+            "clicked", lambda _b: window.play_shuffled(self.track_list.tracks())
+        )
         top.append(play_button)
         top.append(shuffle_button)
         body.append(top)
@@ -193,13 +220,66 @@ class PlaylistPage(Adw.NavigationPage):
         self.track_list.set_vexpand(True)
 
         def on_activate(_list, track):
-            index = next((i for i, t in enumerate(tracks) if t.id == track.id), 0)
-            window.play_tracks(tracks, index)
+            current = self.track_list.tracks()
+            index = next((i for i, t in enumerate(current) if t.id == track.id), 0)
+            window.play_tracks(current, index)
 
         self.track_list.connect("activate-track", on_activate)
         body.append(self.track_list)
         toolbar.set_content(body)
         self.set_child(toolbar)
+
+    def _import_m3u(self) -> None:
+        dialog = Gtk.FileDialog(title="Import M3U playlist")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        playlist_filter = Gtk.FileFilter()
+        playlist_filter.set_name("M3U playlists")
+        playlist_filter.add_suffix("m3u")
+        playlist_filter.add_suffix("m3u8")
+        filters.append(playlist_filter)
+        dialog.set_filters(filters)
+        dialog.open(self.window, None, self._on_import_chosen)
+
+    def _on_import_chosen(self, dialog, result) -> None:
+        try:
+            file = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        paths = m3u.read_m3u(file.get_path())
+        added = 0
+        missing = 0
+        for path in paths:
+            track = self.library.db.track_by_path(path)
+            if track is None:
+                missing += 1
+                continue
+            if self.library.db.add_to_playlist(self.playlist_id, track.id):
+                added += 1
+        self.track_list.reload_playlist()
+        self.window.refresh_playlists()
+        parts = [f"{added} added"]
+        if missing:
+            parts.append(f"{missing} not in the library")
+        self.window.toast("Imported — " + ", ".join(parts))
+
+    def _export_m3u(self, name: str) -> None:
+        dialog = Gtk.FileDialog(
+            title="Export playlist",
+            initial_name=m3u.default_export_name(name),
+        )
+        dialog.save(self.window, None, self._on_export_chosen)
+
+    def _on_export_chosen(self, dialog, result) -> None:
+        try:
+            file = dialog.save_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        written = m3u.write_m3u(file.get_path(), self.track_list.tracks())
+        self.window.toast(f"Exported {plural(written, 'song')}")
 
     def _ask_assistant(self) -> None:
         playlist = self.library.db.playlist(self.playlist_id)

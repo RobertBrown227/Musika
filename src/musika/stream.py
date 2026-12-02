@@ -81,6 +81,48 @@ def art_root() -> Path:
 AUDIO_EXTENSIONS = (".m4a", ".webm", ".opus", ".mp3", ".ogg", ".oga", ".aac", ".mp4", ".flac")
 
 
+def cache_size_bytes() -> int:
+    """Disk used by cached stream audio (not thumbnails or metadata)."""
+    total = 0
+    root = cache_root()
+    if not root.is_dir():
+        return 0
+    for path in root.glob("*"):
+        if path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def clear_cache() -> int:
+    """Delete cached stream audio and thumbnails; return bytes freed."""
+    freed = 0
+    audio_root = cache_root()
+    if audio_root.is_dir():
+        for path in audio_root.iterdir():
+            if path.suffix.lower() not in AUDIO_EXTENSIONS:
+                continue
+            try:
+                if path.is_file():
+                    freed += path.stat().st_size
+                    path.unlink()
+            except OSError:
+                continue
+    art = art_root()
+    if art.is_dir():
+        for path in art.iterdir():
+            try:
+                if path.is_file():
+                    freed += path.stat().st_size
+                    path.unlink()
+            except OSError:
+                continue
+    return freed
+
+
 # --------------------------------------------------------------------- cache
 
 

@@ -128,6 +128,55 @@ class DatabaseTest(unittest.TestCase):
         self.db.delete_playlist(playlist_id)
         self.assertEqual(self.db.playlists(), [])
 
+    def test_playlist_reorder(self):
+        playlist_id = self.db.create_playlist("Order")
+        ids = [track.id for track in self.db.tracks("title")]
+        for track_id in ids:
+            self.db.add_to_playlist(playlist_id, track_id)
+        self.assertTrue(self.db.move_playlist_track(playlist_id, 0, 2))
+        self.assertEqual(
+            [track.id for track in self.db.playlist_tracks(playlist_id)],
+            [ids[1], ids[2], ids[0]],
+        )
+        self.assertFalse(self.db.move_playlist_track(playlist_id, 9, 0))
+        self.assertFalse(self.db.move_playlist_track(playlist_id, 1, 1))
+
+    def test_clear_library_keeps_playlists(self):
+        playlist_id = self.db.create_playlist("Keep me")
+        self.db.add_to_playlist(playlist_id, self.db.tracks()[0].id)
+        removed = self.db.clear_library()
+        self.assertEqual(removed, 3)
+        self.assertEqual(self.db.stats()["tracks"], 0)
+        self.assertEqual(len(self.db.playlists()), 1)
+        self.assertEqual(self.db.playlist_tracks(playlist_id), [])
+
+    def test_duplicate_detection_groups_same_recording(self):
+        self.db.upsert_track(
+            make_record(
+                "/music/01 First Light (copy).mp3",
+                title="First Light",
+                duration=180.0,
+            )
+        )
+        groups = self.db.duplicate_tracks()
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]), 2)
+        self.assertEqual({track.title for track in groups[0]}, {"First Light"})
+
+    def test_missing_tracks_reports_paths_that_do_not_exist(self):
+        missing = self.db.missing_tracks()
+        self.assertEqual(len(missing), 3)
+        real = Path(self.tmp.name) / "exists.mp3"
+        real.write_bytes(b"audio")
+        self.db.upsert_track(make_record(str(real), title="Exists", duration=30.0))
+        self.assertEqual(len(self.db.missing_tracks()), 3)
+
+    def test_delete_track_only_removes_the_row(self):
+        track = self.db.tracks()[0]
+        self.db.delete_track(track.id)
+        self.assertEqual(self.db.stats()["tracks"], 2)
+        self.assertIsNone(self.db.track(track.id))
+
 
 if __name__ == "__main__":
     unittest.main()

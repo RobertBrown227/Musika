@@ -109,5 +109,24 @@ class ScannerTest(unittest.TestCase):
         self.assertEqual(len(self.db.removed_calls), 1)
 
 
+class ReplayGainParsingTest(unittest.TestCase):
+    def test_gain_values(self):
+        from musika.scanner import _gain
+
+        self.assertAlmostEqual(_gain("-7.23 dB"), -7.23)
+        self.assertAlmostEqual(_gain("+3,5 db"), 3.5)
+        self.assertAlmostEqual(_gain("0.00"), 0.0)
+        self.assertIsNone(_gain(""))
+        self.assertIsNone(_gain("loud"))
+        self.assertIsNone(_gain("999 dB"))
+
+    def test_peak_values(self):
+        from musika.scanner import _peak
+
+        self.assertAlmostEqual(_peak("0.987"), 0.987)
+        self.assertIsNone(_peak("0"))
+        self.assertIsNone(_peak("nope"))
+
+
 if __name__ == "__main__":
     unittest.main()

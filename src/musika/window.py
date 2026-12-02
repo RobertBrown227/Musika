@@ -25,6 +25,7 @@ from .views.favourites import FavouritesView
 from .views.artists import ArtistPage, ArtistsView
 from .views.assistant import AssistantPage
 from .views.genres import GenrePage, GenresView
+from .views.health import HealthView
 from .views.playlists import PlaylistPage, PlaylistsView
 from .views.radio import RadioView
 from .views.search import SearchView
@@ -44,6 +45,7 @@ NAV_ITEMS = (
     ("artists", "Artists", "avatar-default-symbolic"),
     ("genres", "Genres", "folder-music-symbolic"),
     ("playlists", "Playlists", "view-list-symbolic"),
+    ("health", "Library Health", "dialog-warning-symbolic"),
 )
 
 
@@ -61,6 +63,12 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._mini = None
         self._tray = None
         self._quitting = False
+        self._preferences = None
+        self._sleep_source = 0
+        self._sleep_fade_source = 0
+        self._sleep_until_track = False
+        self._sleep_volume = None
+        self._sleep_track_handler = 0
 
         config = library.config
         self.set_default_size(
@@ -101,12 +109,17 @@ class MusikaWindow(Adw.ApplicationWindow):
             "ai-providers": self.open_providers,
             "mini-player": self.toggle_mini_player,
             "visualizer": lambda: self.show_view("visualizer"),
+            "preferences": self.open_preferences,
             "quit-app": self.quit_app,
         }
         for name, handler in handlers.items():
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _action, _param, fn=handler: fn())
             group.add_action(action)
+
+        sleep = Gio.SimpleAction.new("sleep-timer", GLib.VariantType.new("s"))
+        sleep.connect("activate", self._on_sleep_timer)
+        group.add_action(sleep)
 
         close_to_tray = Gio.SimpleAction.new_stateful(
             "close-to-tray",
@@ -137,6 +150,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle-sidebar", ["F9"])
             app.set_accels_for_action("win.mini-player", ["<Control>m"])
             app.set_accels_for_action("win.visualizer", ["<Control><Shift>v"])
+            app.set_accels_for_action("win.preferences", ["<Control>comma"])
             app.set_accels_for_action("win.next", ["<Control>Right"])
             app.set_accels_for_action("win.previous", ["<Control>Left"])
 
@@ -217,6 +231,19 @@ class MusikaWindow(Adw.ApplicationWindow):
         view_section.append("Toggle Sidebar", "win.toggle-sidebar")
         view_section.append("Visualiser", "win.visualizer")
         view_section.append("Mini Player", "win.mini-player")
+        sleep_menu = Gio.Menu()
+        for label, value in (
+            ("15 minutes", "15"),
+            ("30 minutes", "30"),
+            ("45 minutes", "45"),
+            ("60 minutes", "60"),
+            ("End of track", "track"),
+            ("Off", "off"),
+        ):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("win.sleep-timer", GLib.Variant("s", value))
+            sleep_menu.append_item(item)
+        view_section.append_submenu("Sleep Timer", sleep_menu)
         view_section.append("Minimize to Tray", "win.close-to-tray")
         appearance = Gio.Menu()
         for label, value in (("System", "system"), ("Light", "light"), ("Dark", "dark")):
@@ -229,6 +256,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         menu.append_section(None, view_section)
 
         app_section = Gio.Menu()
+        app_section.append("Preferences…", "win.preferences")
         app_section.append("AI Providers…", "win.ai-providers")
         app_section.append("About Musika", "win.about")
         app_section.append("Quit", "win.quit-app")
@@ -369,6 +397,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "artists": lambda: ArtistsView(self, self.library, self.player),
             "genres": lambda: GenresView(self, self.library, self.player),
             "playlists": lambda: PlaylistsView(self, self.library, self.player),
+            "health": lambda: HealthView(self, self.library, self.player),
             "search": lambda: SearchView(self, self.library, self.player),
         }
         self.stack.add_named(self._build_welcome(), "welcome")
@@ -403,7 +432,8 @@ class MusikaWindow(Adw.ApplicationWindow):
 
     def show_view(self, name: str) -> None:
         if name not in ("albums", "radio", "biggrid", "visualizer", "favourites",
-                        "compilations", "songs", "artists", "genres", "playlists"):
+                        "compilations", "songs", "artists", "genres", "playlists",
+                        "health"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -462,6 +492,118 @@ class MusikaWindow(Adw.ApplicationWindow):
         dialog.connect("closed", self._on_equalizer_closed)
         self._equalizer_dialog = dialog
         dialog.present(self)
+
+    def open_preferences(self) -> None:
+        from .widgets.preferences import PreferencesDialog
+
+        if self._preferences is not None:
+            self._preferences.present(self)
+            return
+        self._preferences = PreferencesDialog(self, self.library, self.player)
+        self._preferences.connect("closed", self._on_preferences_closed)
+        self._preferences.present(self)
+
+    def _on_preferences_closed(self, *_args) -> None:
+        self._preferences = None
+
+    def apply_auto_advance(self) -> None:
+        view = getattr(self, "visualizer_view", None)
+        if view is not None and hasattr(view, "apply_auto_advance"):
+            view.apply_auto_advance()
+
+    # ------------------------------------------------------------- sleep timer
+
+    def _on_sleep_timer(self, _action, param) -> None:
+        value = param.get_string()
+        if value == "off":
+            self.cancel_sleep_timer()
+            self.toast("Sleep timer off")
+            return
+        self.cancel_sleep_timer()
+        if value == "track":
+            current = self.player.current
+            if current is None:
+                self.toast("Start something playing first")
+                return
+            if current.is_radio:
+                self.toast("End of track is not available for radio")
+                return
+            self._sleep_until_track = True
+            self._sleep_track_handler = self.player.connect(
+                "position-changed", self._on_sleep_position_changed
+            )
+            self.toast("Playback will stop at the end of this track")
+            return
+        try:
+            minutes = int(value)
+        except (TypeError, ValueError):
+            return
+        if self.player.current is None:
+            self.toast("Start something playing first")
+            return
+        self._sleep_volume = self.player.volume
+        self._sleep_source = GLib.timeout_add_seconds(
+            minutes * 60, self._on_sleep_expired
+        )
+        self.toast(f"Sleep timer set for {minutes} minutes")
+
+    def _on_sleep_position_changed(self, _player, position: float, duration: float) -> None:
+        if not self._sleep_until_track or duration <= 0:
+            return
+        if position < duration - 0.3:
+            return
+        self._sleep_until_track = False
+        if self._sleep_track_handler:
+            self.player.disconnect(self._sleep_track_handler)
+            self._sleep_track_handler = 0
+        GLib.idle_add(self._stop_for_sleep)
+
+    def _on_sleep_expired(self) -> bool:
+        self._sleep_source = 0
+        self._fade_and_stop()
+        return False
+
+    def _fade_and_stop(self) -> None:
+        level = self.player.volume
+        self._sleep_volume = level
+        steps = 20
+
+        def step(index: int = 0) -> bool:
+            if index >= steps:
+                self._sleep_fade_source = 0
+                self._stop_for_sleep()
+                return False
+            self.player.set_volume(level * (1.0 - (index / steps)))
+            self._sleep_fade_source = GLib.timeout_add(100, step, index + 1)
+            return False
+
+        if level <= 0.01:
+            self._stop_for_sleep()
+            return
+        step()
+
+    def _stop_for_sleep(self) -> bool:
+        self.player.stop()
+        if self._sleep_volume is not None:
+            self.player.set_volume(self._sleep_volume)
+            self._sleep_volume = None
+        self.toast("Sleep timer stopped playback")
+        return False
+
+    def cancel_sleep_timer(self) -> None:
+        if self._sleep_source:
+            GLib.source_remove(self._sleep_source)
+            self._sleep_source = 0
+        if self._sleep_fade_source:
+            GLib.source_remove(self._sleep_fade_source)
+            self._sleep_fade_source = 0
+        if self._sleep_track_handler:
+            self.player.disconnect(self._sleep_track_handler)
+            self._sleep_track_handler = 0
+        if self._sleep_volume is not None:
+            self.player.set_volume(self._sleep_volume)
+            self._sleep_volume = None
+        self._sleep_until_track = False
 
     def _on_equalizer_closed(self, *_args) -> None:
         self._equalizer_dialog = None
@@ -541,7 +683,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # Rebuilding every grid at once after a scan is a visible freeze, so
         # only the visible view is refreshed; the rest reload when opened.
         self._stale_views = {"albums", "biggrid", "favourites", "compilations",
-                             "songs", "artists", "genres", "playlists"}
+                             "songs", "artists", "genres", "playlists", "health"}
         self._reload_view(self._current_view)
         if getattr(self, "search_view", None) is not None:
             self.search_view.set_query(self.root_search.text())

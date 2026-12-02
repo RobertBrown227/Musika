@@ -81,4 +81,12 @@ class Library(GObject.Object):
 
     def remove_folder(self, path: str) -> None:
         self.config.remove_music_dir(path)
-        self.start_scan()
+        if self.config.music_dirs:
+            self.start_scan()
+            return
+        # Last folder gone: drop the catalog outright, otherwise the next scan
+        # never runs and its tracks would linger forever.
+        removed = self.db.clear_library()
+        self.covers.clear()
+        self.emit("changed")
+        self.emit("scan-finished", 0, 0, removed)

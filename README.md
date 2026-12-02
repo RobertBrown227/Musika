@@ -28,6 +28,31 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.04
+
+- **Preferences.** <kbd>Ctrl</kbd>+<kbd>,</kbd> opens one window for library
+  folders, playback, the visualiser, streaming and appearance. Everything that
+  used to mean editing `config.json` is now in the UI.
+- **Remove music folders.** The Library tab lists each folder with its song
+  count and a remove button. Removing a folder only changes Musika; the audio
+  files are never touched.
+- **Playlist editing.** Drag songs to reorder them, Ctrl/Shift-click to select
+  several and play or remove the selection, and import/export **M3U** playlists
+  from the playlist header.
+- **ReplayGain.** Read track and album gain tags at scan time and level playback
+  per track or per album, with an Off switch that bypasses the filter entirely.
+- **Gapless playback.** Local files hand over to the next queued track without a
+  silent gap; streaming tracks keep the existing download-ahead behaviour.
+- **Sleep timer.** Under the main menu: 15, 30, 45 or 60 minutes, or **End of
+  track**. Playback fades out over two seconds and the volume is restored.
+- **Visualiser extras.** Fullscreen with <kbd>F11</kbd> or the new button
+  (<kbd>Esc</kbd> exits), and an auto-advance interval in Preferences.
+- **Streaming cache controls.** See how much downloaded YouTube audio is on
+  disk, set the limit and clear it from Preferences.
+- **Library health.** A new page lists files that have disappeared and groups of
+  tracks that look like the same recording. Rows can be removed from the library
+  without deleting anything on disk.
+
 ## New in V1.03
 
 - **Visualiser.** The procedural page is gone: the **Visualiser** is now a real
@@ -101,23 +126,33 @@ not own — it can look it up on YouTube and play it without leaving the app.
   `~/.cache/musika/covers`.
 - **Artist images** — portraits cached in `~/.cache/musika/artists`, shown as
   avatars with an initials fallback.
+- **Folder management** — add or remove music folders from Preferences. Removing
+  one drops its tracks from the library and never deletes files.
+- **Library health** — find tracks whose files have vanished and groups that
+  share a title, artist and duration. Offending rows can be removed from the
+  library only.
 - **Browse** — Albums, Radio, Favourites, Big Grid, Visualiser, Compilations,
-  Songs, Artists, Genres and Playlists, all sharing one navigation stack, so
-  opening an album and pressing back returns you exactly where you were.
+  Songs, Artists, Genres, Playlists and Library Health, all sharing one
+  navigation stack, so opening an album and pressing back returns you exactly
+  where you were.
 
 ### Find and play
 
 - **Global search** — a field in every header with live, grouped suggestions for
   artists, albums, songs, genres and playlists. Enter opens the full results.
 - **Playback** — GStreamer `playbin`: play/pause, next/previous, seek, volume,
-  mute, shuffle, repeat off/all/one and a visible play queue.
+  mute, shuffle, repeat off/all/one and a visible play queue. Local tracks can
+  play gaplessly, and **ReplayGain** levels track or album loudness when the
+  files carry gain tags.
 - **10-band equalizer** — toggle it from the player bar, choose a preset
   (Flat, Rock, Jazz, Bass Boost, Vocal and more), or drag the bands to build a
   custom curve. Custom curves are saved automatically and can be named as
   presets.
-- **Playlists** — create, rename, delete, play or shuffle. Right-click any song
-  to add it to a playlist, play it next, or queue it. **Refine** on a playlist
-  asks the assistant for additions and removals, shown as a reviewable card.
+- **Playlists** — create, rename, delete, play or shuffle. Drag songs to reorder,
+  Ctrl/Shift-click for batch removal, and import or export **M3U** playlists.
+  Right-click any song to add it to a playlist, play it next, or queue it.
+  **Refine** on a playlist asks the assistant for additions and removals, shown
+  as a reviewable card.
 - **Covers and live versions** — every album page ends with **Find covers** and
   **Find live versions** buttons that search YouTube and open playable results.
 - **Ratings and favourites** — five stars and a heart for albums and songs, with
@@ -129,6 +164,8 @@ not own — it can look it up on YouTube and play it without leaving the app.
 - **Tray and media keys** — a StatusNotifierItem (play/pause, next, previous,
   show, mini player, quit) and MPRIS v2, so keyboard media keys, desktop media
   widgets and `playerctl` all work.
+- **Sleep timer** — stop after 15–60 minutes or at the end of the current track,
+  with a short fade rather than an abrupt cut.
 
 ### Visualiser
 
@@ -140,8 +177,10 @@ not own — it can look it up on YouTube and play it without leaving the app.
   a filter field. Click a card to load it; the current preset stays outlined.
 - **Favourites** — the star on any card (or the **★ Favourites** tab) keeps a
   shortlist. Favourites and the last preset are saved in the config.
-- **Controls** — previous, next and random in the top bar. Playback pauses the
-  animation, and leaving the page stops the render loop and the spectrum tap.
+- **Controls** — previous, next and random in the top bar, plus fullscreen
+  (<kbd>F11</kbd>, <kbd>Esc</kbd> to leave). Playback pauses the animation, and
+  leaving the page stops the render loop and the spectrum tap. **Auto-advance**
+  in Preferences changes preset every few minutes.
 
 ### Radio
 
@@ -239,6 +278,16 @@ not own — it can look it up on YouTube and play it without leaving the app.
       <img src="screenshots/search-popover.png" width="300" alt="Search suggestions">
       <p><b>Live suggestions</b> — artists, albums, songs and genres as you type.</p>
     </td>
+    <td width="50%">
+      <img src="screenshots/library-health.png" alt="Library health">
+      <p><b>Library health</b> — missing files and possible duplicates.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="screenshots/preferences.png" alt="Preferences">
+      <p><b>Preferences</b> — folders, playback, visualiser, streaming, appearance.</p>
+    </td>
     <td width="50%"></td>
   </tr>
 </table>
@@ -290,9 +339,10 @@ is needed.
 1. Click **Add Music Folder** and pick a directory.
 2. The scan runs in the background; the sidebar footer shows progress.
 3. Click an album or a song to play. Right-click a song for the context menu.
-4. <kbd>Ctrl</kbd>+<kbd>F</kbd> to search, <kbd>F9</kbd> to hide the sidebar,
-   <kbd>Ctrl</kbd>+<kbd>K</kbd> for the assistant, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>
-   for the visualiser.
+4. <kbd>Ctrl</kbd>+<kbd>F</kbd> to search, <kbd>Ctrl</kbd>+<kbd>,</kbd> for
+   Preferences, <kbd>F9</kbd> to hide the sidebar, <kbd>Ctrl</kbd>+<kbd>K</kbd>
+   for the assistant, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> for the
+   visualiser.
 
 ### Where things live
 
@@ -314,6 +364,7 @@ is needed.
 | Keys | Action |
 |------|--------|
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Preferences |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Open the assistant |
 | <kbd>Ctrl</kbd>+<kbd>E</kbd> | Equalizer |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Play / pause |
@@ -376,7 +427,8 @@ file — YouTube's own streams cannot be scrubbed through GStreamer, and their
 direct URLs start returning `403` after a minute. A cached track replays
 instantly and seeks normally, and the next queued track is fetched in the
 background. Nothing is written to your music folders; the cache is pruned to
-`stream_cache_mb` (default 2048 MB).
+`stream_cache_mb` (default 2048 MB). Preferences → **Streaming** shows how much
+is on disk and can clear it in one click.
 
 Install `yt-dlp` with `pipx install yt-dlp`, or point Musika at it with
 `ytdlp_bin` in the config or the `MUSIKA_YTDLP` environment variable.
@@ -485,14 +537,15 @@ src/musika/
   mini.py                  mini player window
   service.py               D-Bus controller for external tools
   api.py                   shared library/playback API (CLI + MCP)
+  m3u.py                   M3U playlist import and export
   suggest.py               card payloads the assistant renders
   stream.py                YouTube search and audio caching via yt-dlp
   cli.py / mcp_server.py   automation front ends
   views/                   albums, radio, favourites, big grid, visualiser,
-                           artists, songs, genres, playlists, search,
-                           assistant, AI providers
+                           artists, songs, genres, playlists, search, library
+                           health, assistant, AI providers
   widgets/                 cover, album tile, track list, player bar, seek bar,
-                           equalizer, assistant cards, stream dialog
+                           equalizer, preferences, assistant cards, stream dialog
 tools/                     library maintenance, screenshot and preview helpers
 data/icons/                app icon (SVG and rendered sizes)
 ```
@@ -503,10 +556,11 @@ data/icons/                app icon (SVG and rendered sizes)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The suite covers the database, API payloads, scanner filtering, secrets, search
-typing, palette extraction, the seek bar, the visualiser bundle and preview
-mapping, the assistant's card payloads and the yt-dlp parsing — no network and
-no display needed.
+The suite covers the database (including playlist reorder, duplicates and
+missing files), API payloads, scanner filtering and ReplayGain parsing, secrets,
+search typing, palette extraction, M3U round-trips, the streaming cache, the
+seek bar, the visualiser bundle and preview mapping, the assistant's card
+payloads and the yt-dlp parsing — no network and no display needed.
 
 Useful environment variables when testing:
 
@@ -519,14 +573,16 @@ Useful environment variables when testing:
 
 ## Known limitations
 
-- Music folders can be added but not removed from the UI yet (edit
-  `config.json` and rescan, or start from a fresh database).
-- No ReplayGain, lyrics or tag editing.
-- Playlist reordering is not implemented (add and remove only).
+- ReplayGain needs tags in the files; untagged albums play at their own level.
+  *Tools → library maintenance* can backfill years and artwork, but gain
+  analysis is not built in.
+- No lyrics, crossfade or tag editing yet.
 - Cover art is cached per album, so changing embedded art on an already scanned
   album needs a forced rescan and a cover-cache clear.
 - The first play of a YouTube track waits for the audio to be fetched — a second
   or two for a song, longer for a full-album upload.
+- Library health groups duplicates by title, artist and duration; it is a
+  review list, not a byte-for-byte comparison (see `tools/library/dedupe.py`).
 - The visualiser needs WebKitGTK 6. It works offline with the bundled engine and
   presets, but importing your own `.milk` files is not implemented yet.
 - Visualiser thumbnails are generated on a development machine and shipped with
@@ -534,7 +590,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.03**. The same version is reported in **About Musika** and in
+Musika **1.04**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

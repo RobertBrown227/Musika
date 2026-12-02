@@ -53,13 +53,19 @@ Album pages end with **Find covers** and **Find live versions** buttons. They
 call `present_stream_search` in `src/musika/widgets/stream_dialog.py`, which
 searches YouTube directly and reuses the links card, without needing the AI.
 
-The player has a filter bin (`audioconvert ! equalizer-10bands ! spectrum !
-audioconvert`) attached through `playbin`'s `audio-filter`. `Player` owns the EQ
-bands and the GStreamer spectrum tap; `src/musika/widgets/equalizer.py` draws
-the EQ dialog and `src/musika/views/visualizer.py` renders the live spectrum.
-`spectrum` posts bus messages only while the MilkDrop page is mapped; the
-`audio-filter` is set to `None` when both the EQ and visualizer are off so the
-bypass path stays free of DSP. The visualizer is Butterchurn, a WebGL MilkDrop
+The player has a filter bin (`audioconvert ! rgvolume ! equalizer-10bands !
+spectrum ! audioconvert`) attached through `playbin`'s `audio-filter`. `Player`
+owns the EQ bands, ReplayGain mode and the GStreamer spectrum tap;
+`src/musika/widgets/equalizer.py` draws the EQ dialog and
+`src/musika/views/visualizer.py` renders the live spectrum. `spectrum` posts bus
+messages only while the MilkDrop page is mapped; the `audio-filter` is set to
+`None` when the EQ, ReplayGain and visualizer are all off so the bypass path
+stays free of DSP. ReplayGain is read from tags at scan time into
+`tracks.rg_track_gain` / `rg_track_peak` / `rg_album_gain` and applied by
+`rgvolume` (`album-mode` for album mode). `Player.set_gapless()` preloads the
+next local file from `playbin`'s `about-to-finish`; streaming tracks still go
+through the download path, and the UI is only switched when the boundary timer
+fires. The visualizer is Butterchurn, a WebGL MilkDrop
 engine, in a WebKitGTK 6 `WebView` (`src/musika/views/visualizer.py`). The
 vendored bundle and 395 presets live in `data/milkdrop/`; `tools/install-local.sh`
 copies them to `~/.local/share/musika/milkdrop`. Python sends the GStreamer
@@ -168,6 +174,27 @@ They are not part of the app and default to a dry run.
 | `backfill_years.py --apply` | Fill missing years from MusicBrainz / Deezer |
 | `rescan.py --force` | Full scan without the CLI's 5 minute cap |
 - Prefer `search` + `playlist-add` over editing the database directly.
+
+## Settings and library editing
+
+- `widgets/preferences.py` is the only settings UI: **Library** (folders,
+  rescan, health), **Playback** (ReplayGain, gapless, equalizer), **Visualiser**
+  (auto-advance, favourites), **Streaming** (cache limit and clearing) and
+  **Appearance** (theme, close to tray). It writes through `Config` and updates
+  the window's stateful actions so the menu stays in sync.
+- `Library.remove_folder()` removes the path and starts an incremental scan.
+  When the last folder is gone it calls `Database.clear_library()` instead,
+  because no scan would run to prune the old rows.
+- Playlist order is stored in `playlist_tracks.position`; reorder through
+  `Database.move_playlist_track()`. The playlist `TrackList` uses
+  `Gtk.MultiSelection` plus DragSource/DropTarget; the context menu also has
+  **Move up/down** as a keyboard-friendly fallback.
+- `m3u.py` reads and writes M3U/M3U8, with paths relative to the playlist file.
+- `views/health.py` calls `Database.missing_tracks()` and
+  `Database.duplicate_tracks()` on a worker thread. Removing a row only deletes
+  the database entry; files are never touched.
+- The sleep timer lives in `window.py`; it fades `player.set_volume()`, stops,
+  then restores the previous volume.
 
 ## MCP
 

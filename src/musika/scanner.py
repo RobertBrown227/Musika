@@ -42,6 +42,24 @@ SUBGENRE_KEYS = (
     "----:com.apple.iTunes:SUBGENRE",
 )
 DATE_KEYS = ("TDRC", "TYER", "date", "\xa9day", "DATE", "year", "YEAR")
+REPLAYGAIN_TRACK_KEYS = (
+    "TXXX:REPLAYGAIN_TRACK_GAIN", "TXXX:replaygain_track_gain",
+    "replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN",
+    "----:com.apple.iTunes:replaygain_track_gain",
+    "----:com.apple.iTunes:REPLAYGAIN_TRACK_GAIN",
+)
+REPLAYGAIN_ALBUM_KEYS = (
+    "TXXX:REPLAYGAIN_ALBUM_GAIN", "TXXX:replaygain_album_gain",
+    "replaygain_album_gain", "REPLAYGAIN_ALBUM_GAIN",
+    "----:com.apple.iTunes:replaygain_album_gain",
+    "----:com.apple.iTunes:REPLAYGAIN_ALBUM_GAIN",
+)
+REPLAYGAIN_PEAK_KEYS = (
+    "TXXX:REPLAYGAIN_TRACK_PEAK", "TXXX:replaygain_track_peak",
+    "replaygain_track_peak", "REPLAYGAIN_TRACK_PEAK",
+    "----:com.apple.iTunes:replaygain_track_peak",
+    "----:com.apple.iTunes:REPLAYGAIN_TRACK_PEAK",
+)
 
 
 def _tag_text(tags, keys: tuple[str, ...]) -> Optional[str]:
@@ -93,6 +111,28 @@ def _year(text: Optional[str]) -> Optional[int]:
         if len(token) == 4 and token.isdigit():
             return int(token)
     return _number(text[:4])
+
+
+def _gain(text: Optional[str]) -> Optional[float]:
+    """Parse a ReplayGain value such as ``-7.23 dB`` into a float."""
+    if not text:
+        return None
+    cleaned = text.strip().lower().replace("db", "").replace(",", ".").strip()
+    try:
+        value = float(cleaned)
+    except ValueError:
+        return None
+    return value if -60.0 <= value <= 60.0 else None
+
+
+def _peak(text: Optional[str]) -> Optional[float]:
+    if not text:
+        return None
+    try:
+        value = float(text.strip().replace(",", "."))
+    except ValueError:
+        return None
+    return value if 0.0 < value <= 8.0 else None
 
 
 def _clean_genre(text: Optional[str]) -> Optional[str]:
@@ -282,6 +322,9 @@ class Scanner(GObject.Object):
         year = _year(_tag_text(tags, DATE_KEYS))
         track_no = _number(_tag_text(tags, TRACK_KEYS))
         disc_no = _number(_tag_text(tags, DISC_KEYS))
+        rg_track_gain = _gain(_tag_text(tags, REPLAYGAIN_TRACK_KEYS))
+        rg_album_gain = _gain(_tag_text(tags, REPLAYGAIN_ALBUM_KEYS))
+        rg_track_peak = _peak(_tag_text(tags, REPLAYGAIN_PEAK_KEYS))
 
         info = getattr(audio, "info", None)
         duration = float(getattr(info, "length", 0.0) or 0.0)
@@ -327,4 +370,7 @@ class Scanner(GObject.Object):
             "size": stat.st_size,
             "mtime": stat.st_mtime,
             "art_path": art_path,
+            "rg_track_gain": rg_track_gain,
+            "rg_track_peak": rg_track_peak,
+            "rg_album_gain": rg_album_gain,
         }
