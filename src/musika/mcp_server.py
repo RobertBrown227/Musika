@@ -37,10 +37,13 @@ INSTRUCTIONS = (
     "database; a running Musika window refreshes automatically. Playback tools "
     "(play, pause, next, seek, set_volume, ...) require the desktop app to be running "
     "and return an error otherwise. Destructive actions: delete_playlist, "
-    "remove_from_playlist. Ask the user before deleting playlists. show_tracks and "
-    "propose_playlist return results the app renders as lists in the chat; prefer "
-    "them over describing songs in prose. find_online searches YouTube for music "
-    "that is not in the library and play_online streams a link in the player."
+    "remove_from_playlist. Ask the user before deleting playlists. show_tracks, "
+    "propose_playlist and propose_playlist_update return results the app renders as "
+    "lists in the chat; prefer them over describing songs in prose. Use "
+    "propose_playlist_update to refine an existing playlist; the user applies the "
+    "changes. show_tracks with exclude_playlist_id avoids suggesting songs a "
+    "playlist already has. find_online searches YouTube for music that is not in "
+    "the library and play_online streams a link in the player."
 )
 
 
@@ -302,6 +305,9 @@ TOOLS: list[dict] = [
                 "genre": {"type": "string", "description": "Restrict to a genre."},
                 "title": {"type": "string", "description": "Heading shown above the list."},
                 "limit": _int("Maximum songs to show (default 24, max 100)."),
+                "exclude_playlist_id": _int(
+                    "Leave out songs already in this playlist (for suggesting additions)."
+                ),
             }
         ),
     },
@@ -319,6 +325,24 @@ TOOLS: list[dict] = [
                 "description": {"type": "string", "description": "One short line about the playlist."},
             },
             ["name", "track_ids"],
+        ),
+    },
+    {
+        "name": "propose_playlist_update",
+        "description": (
+            "Offer changes to an existing playlist without applying them. The chat "
+            "shows songs to add and remove with an Apply button, so the user decides. "
+            "Use this to refine a playlist, suggest additions, or propose removals. "
+            "Songs already in the playlist are ignored when adding."
+        ),
+        "inputSchema": _schema(
+            {
+                "playlist_id": _int("Playlist id from list_playlists."),
+                "add_track_ids": _ints("Track ids to add, in order."),
+                "remove_track_ids": _ints("Track ids already in the playlist to remove."),
+                "note": {"type": "string", "description": "One short line about the change."},
+            },
+            ["playlist_id"],
         ),
     },
     {
@@ -446,6 +470,7 @@ def call_tool(api: MusicAPI, name: str, args: dict) -> Any:
             album=args.get("album"),
             genre=args.get("genre"),
             limit=int(args.get("limit", 24)),
+            exclude_playlist_id=args.get("exclude_playlist_id"),
         )
         if not tracks:
             raise MusikaError("Nothing in the library matched, so there is nothing to show.")
@@ -464,6 +489,33 @@ def call_tool(api: MusicAPI, name: str, args: dict) -> Any:
             str(args["name"]),
             tracks,
             description=str(args.get("description") or ""),
+        )
+    if name == "propose_playlist_update":
+        from . import suggest
+
+        playlist = api.db.playlist(int(args["playlist_id"]))
+        if playlist is None:
+            raise MusikaError(f"No playlist with id {args['playlist_id']}")
+        add_ids = _as_int_list(args.get("add_track_ids") or [])
+        remove_ids = _as_int_list(args.get("remove_track_ids") or [])
+        current = set(api.db.playlist_track_ids(playlist.id))
+        add_ids = [track_id for track_id in dict.fromkeys(add_ids) if track_id not in current]
+        remove_ids = [track_id for track_id in dict.fromkeys(remove_ids) if track_id in current]
+        if not add_ids and not remove_ids:
+            raise MusikaError(
+                "No changes: those songs are already in the playlist, or not in it."
+            )
+
+        def ordered(track_ids: list[int]) -> list:
+            by_id = {track.id: track for track in api.db.tracks_by_ids(track_ids)}
+            return [by_id[track_id] for track_id in track_ids if track_id in by_id]
+
+        return suggest.playlist_edit_card(
+            playlist.id,
+            playlist.name,
+            ordered(add_ids),
+            ordered(remove_ids),
+            note=str(args.get("note") or ""),
         )
     if name == "find_online":
         from . import stream, suggest

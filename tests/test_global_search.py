@@ -48,6 +48,15 @@ class GlobalSearchTest(unittest.TestCase):
         # Typing a space must reach the entry, not activate a suggestion.
         self.assertFalse(self.search.popover.get_can_focus())
 
+    def test_popover_does_not_grab_the_keyboard(self):
+        # A modal popover grabs input events, which stops the entry receiving
+        # characters as soon as suggestions appear.
+        self.assertFalse(self.search.popover.get_autohide())
+
+    def test_typing_surface_never_takes_focus(self):
+        self.assertFalse(self.search.scroller.get_can_focus())
+        self.assertFalse(self.search.results.get_can_focus())
+
     def test_suggestion_rows_are_pointer_only(self):
         self.search._row(title="Song", action=lambda: None)
         row = self.search.results.get_last_child()

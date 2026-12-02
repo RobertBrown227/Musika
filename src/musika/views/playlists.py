@@ -151,6 +151,14 @@ class PlaylistPage(Adw.NavigationPage):
         spacer = Gtk.Box(hexpand=True)
         top.append(spacer)
 
+        refine_button = icon_text_button("Refine", "user-available-symbolic")
+        refine_button.add_css_class("pill")
+        refine_button.set_tooltip_text(
+            "Ask the assistant to suggest additions and removals for this playlist"
+        )
+        refine_button.connect("clicked", lambda _b: self._ask_assistant())
+        top.append(refine_button)
+
         play_button = icon_text_button("Play", "media-playback-start-symbolic", suggested=True)
         play_button.add_css_class("pill")
         play_button.connect("clicked", lambda _b: window.play_tracks(tracks, 0))
@@ -180,6 +188,16 @@ class PlaylistPage(Adw.NavigationPage):
         body.append(self.track_list)
         toolbar.set_content(body)
         self.set_child(toolbar)
+
+    def _ask_assistant(self) -> None:
+        playlist = self.library.db.playlist(self.playlist_id)
+        name = playlist.name if playlist else "this playlist"
+        self.window.open_assistant(
+            f"Refine my playlist “{name}” (id {self.playlist_id}). "
+            "Suggest songs to add and any songs that do not belong, then show the "
+            "changes with propose_playlist_update. Use show_tracks with "
+            f"exclude_playlist_id={self.playlist_id} when looking for additions."
+        )
 
     def _rename(self, current: str) -> None:
         def rename(name: str) -> None:

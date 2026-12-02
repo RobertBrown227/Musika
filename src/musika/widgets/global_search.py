@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import GLib, Graphene, Gtk, Pango
 
 from ..models import plural
 from .album_tile import album_artist_name
@@ -31,7 +31,6 @@ class GlobalSearch(Gtk.Box):
         self.library = library
         self._source = 0
         self._silent = False
-        self._typing_focus = False
         self.add_css_class("global-search")
 
         self.entry = Gtk.SearchEntry()
@@ -49,6 +48,10 @@ class GlobalSearch(Gtk.Box):
         self.popover.set_position(Gtk.PositionType.BOTTOM)
         self.popover.set_has_arrow(False)
         self.popover.set_can_focus(False)
+        # A modal popover grabs the keyboard, which would take typing away from
+        # the entry as soon as suggestions appear. Stay non-modal so the entry
+        # keeps focus; dismissal is handled explicitly instead.
+        self.popover.set_autohide(False)
         self.popover.add_css_class("search-popover")
 
         self.results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -56,8 +59,23 @@ class GlobalSearch(Gtk.Box):
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroller.set_max_content_height(430)
         self.scroller.set_propagate_natural_height(True)
+        self.scroller.set_can_focus(False)
+        self.results.set_can_focus(False)
         self.scroller.set_child(self.results)
         self.popover.set_child(self.scroller)
+
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", self._on_focus_leave)
+        self.entry.add_controller(focus)
+
+        # Non-modal popovers do not dismiss themselves, so close on any click
+        # in the window outside this widget.
+        self._press = Gtk.GestureClick()
+        self._press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self._press.connect("pressed", self._on_press)
+        self._press_root = None
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
 
         self.connect("destroy", self._on_destroy)
 
@@ -84,7 +102,42 @@ class GlobalSearch(Gtk.Box):
         if self._source:
             GLib.source_remove(self._source)
             self._source = 0
+        self._detach_press()
         self.popover.unparent()
+
+    def _on_map(self, _widget) -> None:
+        root = self.get_root()
+        if root is None or root is self._press_root:
+            return
+        self._detach_press()
+        root.add_controller(self._press)
+        self._press_root = root
+
+    def _on_unmap(self, _widget) -> None:
+        self._detach_press()
+
+    def _detach_press(self) -> None:
+        if self._press_root is not None:
+            self._press_root.remove_controller(self._press)
+            self._press_root = None
+
+    def _on_press(self, _gesture, _n_press, x: float, y: float) -> None:
+        if not self.popover.get_visible():
+            return
+        root = self._press_root
+        ok, bounds = self.compute_bounds(root) if root is not None else (False, None)
+        if ok and bounds.contains_point(Graphene.Point().init(x, y)):
+            return
+        self.popover.popdown()
+
+    def _on_focus_leave(self, _controller) -> None:
+        if self.popover.get_visible():
+            self.popover.popdown()
+
+    def _refocus_entry(self) -> bool:
+        if self.get_mapped():
+            self.entry.grab_focus()
+        return False
 
     def _on_stop(self, _entry) -> None:
         self.popover.popdown()
@@ -181,17 +234,7 @@ class GlobalSearch(Gtk.Box):
             self.results.append(empty)
 
         if not self.popover.get_visible():
-            self._typing_focus = self.entry.has_focus()
             self.popover.popup()
-        GLib.idle_add(self._keep_focus)
-        return False
-
-    def _keep_focus(self) -> bool:
-        # Only reclaim focus if the user was typing when the list opened; never
-        # yank focus back from another widget they have since clicked.
-        if (self._typing_focus and self.popover.get_visible()
-                and self.entry.get_mapped()):
-            self.entry.grab_focus()
         return False
 
     # ------------------------------------------------------------------ rows
@@ -251,6 +294,9 @@ class GlobalSearch(Gtk.Box):
         def on_clicked(_button) -> None:
             self.popover.popdown()
             self.entry.set_text("")
+            # Clicking the popover can leave its surface holding the keyboard;
+            # make sure typing continues in the entry afterwards.
+            GLib.idle_add(self._refocus_entry)
             action()
 
         button.connect("clicked", on_clicked)

@@ -17,6 +17,7 @@ from ..widgets.artwork_backdrop import ArtworkBackdrop
 from ..widgets.global_search import GlobalSearch
 from ..widgets.cover import Cover
 from ..widgets.rating import FavoriteButton, StarRating
+from ..widgets.stream_dialog import present_stream_search
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
 
@@ -228,6 +229,39 @@ class AlbumPage(Adw.NavigationPage):
         track_list.connect("activate-track", on_activate)
         body.append(track_list)
         track_list.set_vexpand(True)
+
+        lookup = album_artist_name(album) or "Various Artists"
+        find_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        find_row.set_margin_top(4)
+        covers_button = icon_text_button("Find covers", "media-optical-symbolic")
+        covers_button.add_css_class("pill")
+        covers_button.set_tooltip_text(f"YouTube: covers of {album.title}")
+        covers_button.connect(
+            "clicked",
+            lambda _b: present_stream_search(
+                window,
+                library,
+                f"{lookup} {album.title} covers",
+                heading="Find covers",
+            ),
+        )
+        live_button = icon_text_button(
+            "Find live versions", "audio-input-microphone-symbolic"
+        )
+        live_button.add_css_class("pill")
+        live_button.set_tooltip_text(f"YouTube: live versions from {album.title}")
+        live_button.connect(
+            "clicked",
+            lambda _b: present_stream_search(
+                window,
+                library,
+                f"{lookup} {album.title} live",
+                heading="Find live versions",
+            ),
+        )
+        find_row.append(covers_button)
+        find_row.append(live_button)
+        body.append(find_row)
 
         if focus_track_id is not None:
             index = next((i for i, t in enumerate(tracks) if t.id == focus_track_id), None)

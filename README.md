@@ -28,6 +28,18 @@ YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.01
+
+- **Refine playlists with the assistant.** Ask it to improve a playlist and it
+  proposes songs to add or remove in a review card. Nothing changes until you
+  press **Apply changes**. The **Refine** button on a playlist page starts the
+  conversation with that playlist already in context.
+- **Find covers and live versions.** Every album page now ends with **Find
+  covers** and **Find live versions** buttons, which search YouTube and open
+  playable results without leaving the app.
+- **Better song suggestions.** The assistant can exclude songs already in a
+  playlist, so suggestions for additions stay fresh.
+
 ## Highlights
 
 - **Everything local.** One SQLite file, your files, your tags. Nothing leaves
@@ -67,7 +79,10 @@ YouTube and play it without leaving the app.
 - **Playback** — GStreamer `playbin`: play/pause, next/previous, seek, volume,
   mute, shuffle, repeat off/all/one and a visible play queue.
 - **Playlists** — create, rename, delete, play or shuffle. Right-click any song
-  to add it to a playlist, play it next, or queue it.
+  to add it to a playlist, play it next, or queue it. **Refine** on a playlist
+  asks the assistant for additions and removals, shown as a reviewable card.
+- **Covers and live versions** — every album page ends with **Find covers** and
+  **Find live versions** buttons that search YouTube and open playable results.
 - **Ratings and favourites** — five stars and a heart for albums and songs, with
   a Favourites page for loved albums, loved songs and everything rated.
 - **Big Grid** — the whole collection as a gap-free wall of covers that pans when
@@ -84,7 +99,8 @@ YouTube and play it without leaving the app.
   “play something ambient”, “make a playlist of folk tracks”, “what's playing?”.
 - **Cards, not paragraphs** — suggestions arrive as real lists with Play and
   Queue buttons. A playlist idea arrives as a draft with a **Save playlist**
-  button; nothing is created until you click it.
+  button; refining an existing one arrives with Add/Remove sections and an
+  **Apply changes** button. Nothing is written until you click.
 - **YouTube fallback** — ask for an album you do not own and the assistant shows
   matching videos and playlists with thumbnails, playable in the player with
   working seek and queue. Audio is cached outside your library.
@@ -251,6 +267,7 @@ than text, so the assistant shows its work instead of describing it.
 |---|---|
 | `show_tracks` | A song list with one-click **Play** and **Queue** |
 | `propose_playlist` | A track list with **Save playlist**, **Play**, **Not this time** — nothing is written until you save |
+| `propose_playlist_update` | Add/Remove sections with **Apply changes**, **Preview**, **Not this time** — nothing is written until you apply |
 | `find_online` | YouTube videos and playlists with thumbnails, duration and **Play / Copy / Open** |
 | `play_online` | The link plays in Musika's own player and queue |
 

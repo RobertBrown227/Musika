@@ -415,14 +415,19 @@ class MusikaWindow(Adw.ApplicationWindow):
         if getattr(row, "assistant", False):
             self.open_assistant()
 
-    def open_assistant(self) -> None:
+    def open_assistant(self, prompt: str | None = None) -> None:
         if self._assistant_page is not None and self.nav.get_visible_page() is self._assistant_page:
-            self._assistant_page.entry.grab_focus()
+            if prompt:
+                self._assistant_page.ask(prompt)
+            else:
+                self._assistant_page.entry.grab_focus()
             return
         self._pop_to_root()
         if self._assistant_page is None:
             self._assistant_page = AssistantPage(self, self.library)
         self.nav.push(self._assistant_page)
+        if prompt:
+            GLib.idle_add(self._assistant_page.ask, prompt)
 
     def open_providers(self) -> None:
         from .views.providers import ProvidersDialog

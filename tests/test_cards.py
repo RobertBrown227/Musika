@@ -108,6 +108,77 @@ class CardTest(unittest.TestCase):
         with self.assertRaises(MusikaError):
             call_tool(self.api, "propose_playlist", {"name": "Nope", "track_ids": [99999]})
 
+    def test_playlist_edit_card_shows_changes_without_applying(self):
+        tracks = self.db.tracks("title")
+        playlist_id = self.db.create_playlist("Mix")
+        self.db.add_to_playlist(playlist_id, tracks[0].id)
+        card = call_tool(
+            self.api,
+            "propose_playlist_update",
+            {
+                "playlist_id": playlist_id,
+                "add_track_ids": [tracks[1].id],
+                "remove_track_ids": [tracks[0].id],
+                "note": "swap the opener",
+            },
+        )
+        self.assertEqual(card["card"], "playlist_edit")
+        self.assertEqual(card["playlist_id"], playlist_id)
+        self.assertEqual(card["name"], "Mix")
+        self.assertEqual([item["id"] for item in card["additions"]], [tracks[1].id])
+        self.assertEqual([item["id"] for item in card["removals"]], [tracks[0].id])
+        self.assertEqual(card["note"], "swap the opener")
+        self.assertEqual(self.db.playlist_track_ids(playlist_id), [tracks[0].id])
+
+    def test_playlist_edit_ignores_duplicates_and_non_members(self):
+        tracks = self.db.tracks("title")
+        playlist_id = self.db.create_playlist("Mix")
+        self.db.add_to_playlist(playlist_id, tracks[0].id)
+        card = call_tool(
+            self.api,
+            "propose_playlist_update",
+            {
+                "playlist_id": playlist_id,
+                "add_track_ids": [tracks[0].id, tracks[1].id],
+                "remove_track_ids": [tracks[2].id],
+            },
+        )
+        self.assertEqual([item["id"] for item in card["additions"]], [tracks[1].id])
+        self.assertEqual(card["removals"], [])
+
+    def test_playlist_edit_rejects_no_op(self):
+        from musika.api import MusikaError
+
+        tracks = self.db.tracks("title")
+        playlist_id = self.db.create_playlist("Mix")
+        self.db.add_to_playlist(playlist_id, tracks[0].id)
+        with self.assertRaises(MusikaError):
+            call_tool(
+                self.api,
+                "propose_playlist_update",
+                {
+                    "playlist_id": playlist_id,
+                    "add_track_ids": [tracks[0].id],
+                    "remove_track_ids": [tracks[1].id],
+                },
+            )
+
+    def test_show_tracks_excludes_playlist_songs(self):
+        tracks = self.db.tracks("title")
+        playlist_id = self.db.create_playlist("Mix")
+        self.db.add_to_playlist(playlist_id, tracks[0].id)
+        card = call_tool(
+            self.api,
+            "show_tracks",
+            {
+                "artist": "Aurora Fields",
+                "exclude_playlist_id": playlist_id,
+            },
+        )
+        shown = {item["id"] for item in card["items"]}
+        self.assertNotIn(tracks[0].id, shown)
+        self.assertIn(tracks[1].id, shown)
+
     def test_links_card_shape(self):
         items = [
             {
@@ -150,7 +221,13 @@ class CardTest(unittest.TestCase):
 
     def test_tool_list_includes_cards(self):
         names = {tool["name"] for tool in TOOLS}
-        for name in ("show_tracks", "propose_playlist", "find_online", "play_online"):
+        for name in (
+            "show_tracks",
+            "propose_playlist",
+            "propose_playlist_update",
+            "find_online",
+            "play_online",
+        ):
             self.assertIn(name, names)
 
 
@@ -168,6 +245,9 @@ class ParseCardTest(unittest.TestCase):
 
     def test_tool_labels(self):
         self.assertEqual(tool_label("musika_find_online"), "Searching YouTube")
+        self.assertEqual(
+            tool_label("musika_propose_playlist_update"), "Refining the playlist"
+        )
         self.assertEqual(tool_label("something_else"), "Working")
 
 

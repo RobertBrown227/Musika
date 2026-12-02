@@ -21,7 +21,8 @@ SUGGESTIONS = (
     "What's playing right now?",
     "Play something folky",
     "Make a playlist of ambient tracks",
-    "Find Tha Carter III on YouTube",
+    "Suggest additions to a playlist",
+    "Find covers of an album",
 )
 
 
@@ -246,6 +247,13 @@ class AssistantPage(Adw.NavigationPage):
             self.library.config.set("assistant_model", self._models[index])
 
     # ------------------------------------------------------------------ actions
+
+    def ask(self, text: str) -> None:
+        """Submit a prompt from elsewhere in the app (e.g. a playlist button)."""
+        if self.assistant.busy:
+            self.win.toast("The assistant is busy — try again when it finishes")
+            return
+        self._submit(text)
 
     def _submit(self, text: str) -> None:
         text = text.strip()

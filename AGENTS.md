@@ -42,10 +42,16 @@ Prompts are sent to the selected model provider.
 
 Tool results that carry a `card` key are rendered as widgets in the chat rather
 than text — `show_tracks` (song list with Play/Queue), `propose_playlist`
-(track list with a Save button; nothing is written until clicked) and
-`find_online` (YouTube results that stream in the player). `src/musika/suggest.py`
-builds those payloads and `src/musika/widgets/assistant_cards.py` draws them.
-The agent prompt tells the model never to list songs in prose.
+(track list with a Save button; nothing is written until clicked),
+`propose_playlist_update` (Add/Remove sections with an Apply button for an
+existing playlist) and `find_online` (YouTube results that stream in the
+player). `src/musika/suggest.py` builds those payloads and
+`src/musika/widgets/assistant_cards.py` draws them. The agent prompt tells the
+model never to list songs in prose.
+
+Album pages end with **Find covers** and **Find live versions** buttons. They
+call `present_stream_search` in `src/musika/widgets/stream_dialog.py`, which
+searches YouTube directly and reuses the links card, without needing the AI.
 
 YouTube support lives in `src/musika/stream.py`. `yt-dlp` handles search
 (`ytsearch` plus the playlist-filtered results page). Playback does **not** hand
@@ -120,7 +126,8 @@ They are not part of the app and default to a dry run.
 The MCP tools mirror the CLI (`get_status`, `search_library`, `list_albums`,
 `create_playlist`, `add_to_playlist`, `play`, `seek`, `set_volume`, ...), plus
 the assistant-only card and streaming tools: `show_tracks`, `propose_playlist`,
-`find_online`, `play_online`. Use the same ID-first workflow; every tool returns
+`propose_playlist_update`, `find_online`, `play_online`. Use the same ID-first
+workflow; every tool returns
 JSON text.
 
 Configuration for OpenCode: see `opencode.example.jsonc` or use

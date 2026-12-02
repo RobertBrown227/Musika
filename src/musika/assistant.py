@@ -56,6 +56,7 @@ TOOL_LABELS = {
     "musika_search_library": "Searching the library",
     "musika_show_tracks": "Picking songs",
     "musika_propose_playlist": "Drafting a playlist",
+    "musika_propose_playlist_update": "Refining the playlist",
     "musika_find_online": "Searching YouTube",
     "musika_play_online": "Fetching from YouTube",
     "musika_list_tracks": "Reading tracks",

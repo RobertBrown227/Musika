@@ -313,6 +313,193 @@ class PlaylistCard(Gtk.Box):
         self.footer.append(note)
 
 
+class PlaylistEditCard(Gtk.Box):
+    """Proposed additions/removals for an existing playlist.
+
+    Nothing reaches the database until the user clicks Apply, so a bad
+    suggestion is one click away from being ignored rather than permanent.
+    """
+
+    def __init__(self, window, library, payload: dict) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win = window
+        self.library = library
+        self.playlist_id = int(payload.get("playlist_id") or 0)
+        self.name = (payload.get("name") or "Playlist").strip() or "Playlist"
+        self._additions = self._resolve(payload.get("additions") or [])
+        self._removals = self._resolve(payload.get("removals") or [])
+        self._applied = False
+
+        card, _titles = _card_shell(
+            "document-edit-symbolic",
+            f"Update playlist: {self.name}",
+            payload.get("subtitle") or "",
+        )
+        self.append(card)
+
+        if payload.get("note"):
+            note = Gtk.Label(label=str(payload["note"]))
+            note.add_css_class("caption")
+            note.add_css_class("dim-label")
+            note.set_xalign(0.0)
+            note.set_wrap(True)
+            note.set_margin_start(12)
+            note.set_margin_end(12)
+            note.set_margin_bottom(4)
+            card.append(note)
+
+        if self._additions:
+            card.append(_section_label("Add"))
+            rows = _rows_container()
+            for track in self._additions:
+                rows.append(self._change_row(track, "+", False))
+            card.append(rows)
+
+        if self._removals:
+            card.append(_section_label("Remove"))
+            rows = _rows_container()
+            for track in self._removals:
+                rows.append(self._change_row(track, "−", True))
+            card.append(rows)
+
+        self.footer = _footer(card)
+        self._build_actions()
+
+    def _resolve(self, items: Sequence[dict]) -> list:
+        ids = [
+            int(item["id"])
+            for item in items
+            if isinstance(item, dict) and isinstance(item.get("id"), int)
+        ]
+        if not ids:
+            return []
+        by_id = {track.id: track for track in self.library.db.tracks_by_ids(ids)}
+        return [by_id[i] for i in ids if i in by_id]
+
+    def _change_row(self, track, symbol: str, removed: bool) -> Gtk.Button:
+        row = Gtk.Button()
+        row.add_css_class("flat")
+        row.add_css_class("assistant-card-row")
+        row.set_tooltip_text(f"Preview {track.title or 'song'}")
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+
+        mark = Gtk.Label(label=symbol)
+        mark.add_css_class("caption")
+        mark.add_css_class("dim-label" if removed else "accent")
+        mark.set_size_request(18, -1)
+        mark.set_xalign(1.0)
+        box.append(mark)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True)
+        title = Gtk.Label()
+        if removed:
+            title.set_markup(
+                f"<s>{GLib.markup_escape_text(track.title or 'Untitled')}</s>"
+            )
+            title.add_css_class("dim-label")
+        else:
+            title.set_text(track.title or "Untitled")
+        title.add_css_class("body")
+        _ellipsize(title, 44)
+        info.append(title)
+        subtitle = " • ".join(p for p in (track.artist, track.album) if p)
+        if subtitle:
+            sub = Gtk.Label(label=subtitle)
+            sub.add_css_class("caption")
+            sub.add_css_class("dim-label")
+            _ellipsize(sub, 52)
+            info.append(sub)
+        box.append(info)
+
+        length = Gtk.Label(label=format_duration(track.duration))
+        length.add_css_class("caption")
+        length.add_css_class("dim-label")
+        box.append(length)
+
+        row.set_child(box)
+        row.connect("clicked", lambda _b, t=track: self.win.play_tracks([t], 0))
+        return row
+
+    def _build_actions(self) -> None:
+        self._clear_footer()
+        apply = _button("Apply changes", "document-save-symbolic", "suggested-action")
+        apply.connect("clicked", lambda _b: self._apply())
+        self.footer.append(apply)
+        preview = _button("Preview", "media-playback-start-symbolic")
+        preview.connect("clicked", lambda _b: self._preview())
+        self.footer.append(preview)
+        dismiss = _button("Not this time", "window-close-symbolic")
+        dismiss.connect("clicked", lambda _b: self._dismiss())
+        self.footer.append(dismiss)
+
+    def _clear_footer(self) -> None:
+        while (child := self.footer.get_first_child()) is not None:
+            self.footer.remove(child)
+
+    def _preview(self) -> None:
+        if self.library.db.playlist(self.playlist_id) is None:
+            self.win.toast("That playlist no longer exists")
+            return
+        current = self.library.db.playlist_tracks(self.playlist_id)
+        removed = {track.id for track in self._removals}
+        existing = {track.id for track in current}
+        tracks = [track for track in current if track.id not in removed]
+        tracks += [track for track in self._additions if track.id not in existing]
+        if tracks:
+            self.win.play_tracks(tracks, 0)
+
+    def _apply(self) -> None:
+        if self._applied:
+            return
+        db = self.library.db
+        if db.playlist(self.playlist_id) is None:
+            self.win.toast("That playlist no longer exists")
+            return
+        for track in self._additions:
+            db.add_to_playlist(self.playlist_id, track.id)
+        for track in self._removals:
+            db.remove_from_playlist(self.playlist_id, track.id)
+        self._applied = True
+        self.library.emit("changed")
+
+        bits = []
+        if self._additions:
+            bits.append(f"{len(self._additions)} added")
+        if self._removals:
+            bits.append(f"{len(self._removals)} removed")
+        self.win.toast(f"Updated “{self.name}” • " + " • ".join(bits))
+
+        self._clear_footer()
+        saved = Gtk.Label(label=f"Applied • {' • '.join(bits)}")
+        saved.add_css_class("caption")
+        saved.add_css_class("accent")
+        self.footer.append(saved)
+        open_button = _button("Open", "go-next-symbolic")
+        open_button.connect(
+            "clicked", lambda _b: self.win.open_playlist(self.playlist_id)
+        )
+        self.footer.append(open_button)
+
+    def _dismiss(self) -> None:
+        self._clear_footer()
+        note = Gtk.Label(label="Dismissed — playlist unchanged")
+        note.add_css_class("caption")
+        note.add_css_class("dim-label")
+        self.footer.append(note)
+
+
+def _section_label(text: str) -> Gtk.Label:
+    label = Gtk.Label(label=text)
+    label.add_css_class("caption")
+    label.add_css_class("dim-label")
+    label.set_xalign(0.0)
+    label.set_margin_start(14)
+    label.set_margin_top(6)
+    return label
+
+
 # ------------------------------------------------------------------ links
 
 
@@ -474,6 +661,8 @@ def build_card(window, library, payload: dict) -> Optional[Gtk.Widget]:
         return TracksCard(window, library, payload)
     if kind == "playlist":
         return PlaylistCard(window, library, payload)
+    if kind == "playlist_edit":
+        return PlaylistEditCard(window, library, payload)
     if kind == "links":
         return LinksCard(window, library, payload)
     return None

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musika"
-version = "0.1.0"
+version = "1.01"
 description = "A native GTK4 music library and player for local audio files"
 readme = "README.md"
 requires-python = ">=3.11"
