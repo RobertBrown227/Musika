@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "musika"
+version = "0.1.0"
+description = "A native GTK4 music library and player for local audio files"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["PyGObject>=3.42", "mutagen>=1.45"]
+license = { text = "GPL-3.0-or-later" }
+
+[project.scripts]
+musika = "musika.app:main"
+musika-cli = "musika.cli:main"
+musika-mcp = "musika.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+musika = ["style.css"]

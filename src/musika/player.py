@@ -1,0 +1,493 @@
+"""GStreamer-backed audio player with a queue, shuffle and repeat."""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+import threading
+from typing import Optional, Sequence
+
+import gi
+
+gi.require_version("Gst", "1.0")
+gi.require_version("GLib", "2.0")
+gi.require_version("GObject", "2.0")
+from gi.repository import GLib, GObject, Gst
+
+from .models import Track
+
+REPEAT_MODES = ("off", "all", "one")
+
+
+class Player(GObject.Object):
+    __gtype_name__ = "MusikaPlayer"
+
+    __gsignals__ = {
+        "playing-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+        "track-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "position-changed": (GObject.SignalFlags.RUN_FIRST, None, (float, float)),
+        "queue-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "volume-changed": (GObject.SignalFlags.RUN_FIRST, None, (float,)),
+        "shuffle-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+        "repeat-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "loading-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+        "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
+
+    def __init__(self, volume: float = 0.8, muted: bool = False) -> None:
+        super().__init__()
+        self._queue: list[Track] = []
+        self._pos = -1
+        self._history: list[int] = []
+        self._shuffle = False
+        self._repeat = "off"
+        self._bag: list[int] = []
+        self._duration = 0.0
+        self._volume = max(0.0, min(1.0, volume))
+        self._muted = muted
+        self._playing = False
+        self._errors = 0
+        self._tick_source = 0
+        self._stream_token = 0
+        self._stream_pending = False
+        self._prefetching: set[str] = set()
+
+        self._playbin = Gst.ElementFactory.make("playbin", "musika-playbin")
+        if self._playbin is None:
+            raise RuntimeError("GStreamer playbin is not available")
+        # GstPlayFlags.AUDIO (1 << 1) | GstPlayFlags.SOFT_VOLUME (1 << 4).
+        # This typelib does not expose the PlayFlags enum, so use the raw value.
+        # (0x0A would switch on VIS instead of SOFT_VOLUME and break playback.)
+        self._playbin.set_property("flags", 0x12)
+        test_sink = os.environ.get("MUSIKA_AUDIO_SINK")
+        if test_sink:
+            sink = Gst.ElementFactory.make(test_sink, "musika-sink")
+            if sink is not None:
+                if sink.find_property("sync") is not None:
+                    sink.set_property("sync", True)
+                self._playbin.set_property("audio-sink", sink)
+                if os.environ.get("MUSIKA_DEBUG"):
+                    print(
+                        f"Musika: audio sink {test_sink} sync="
+                        f"{sink.get_property('sync') if sink.find_property('sync') else '-'}",
+                        file=sys.stderr,
+                    )
+        bus = self._playbin.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message", self._on_bus_message)
+        self._apply_volume()
+        self._tick_source = GLib.timeout_add(200, self._tick)
+
+    # ---------------------------------------------------------------- playback
+
+    @property
+    def queue(self) -> list[Track]:
+        return list(self._queue)
+
+    @property
+    def current(self) -> Optional[Track]:
+        if 0 <= self._pos < len(self._queue):
+            return self._queue[self._pos]
+        return None
+
+    @property
+    def current_index(self) -> int:
+        return self._pos
+
+    @property
+    def playing(self) -> bool:
+        return self._playing
+
+    @property
+    def loading(self) -> bool:
+        return self._stream_pending
+
+    @property
+    def position(self) -> float:
+        ok, position = self._playbin.query_position(Gst.Format.TIME)
+        return position / Gst.SECOND if ok else 0.0
+
+    @property
+    def duration(self) -> float:
+        return self._duration
+
+    @property
+    def shuffle(self) -> bool:
+        return self._shuffle
+
+    @property
+    def repeat(self) -> str:
+        return self._repeat
+
+    @property
+    def volume(self) -> float:
+        return self._volume
+
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    def play_tracks(self, tracks: Sequence[Track], start_index: int = 0) -> None:
+        tracks = [track for track in tracks if track is not None]
+        if not tracks:
+            return
+        self._queue = list(tracks)
+        self._errors = 0
+        self._history = []
+        self._pos = max(0, min(start_index, len(self._queue) - 1))
+        if os.environ.get("MUSIKA_DEBUG"):
+            print(
+                f"Musika: play_tracks start={start_index} -> {self.current.title if self.current else None}",
+                file=sys.stderr,
+            )
+        self._rebuild_bag()
+        self.emit("queue-changed")
+        self._start_current()
+
+    def enqueue(self, tracks: Sequence[Track], next_up: bool = False) -> None:
+        tracks = [t for t in tracks if t is not None]
+        if not tracks:
+            return
+        if not self._queue or self._pos < 0:
+            self.play_tracks(tracks)
+            return
+        if next_up:
+            insert_at = self._pos + 1
+            self._queue[insert_at:insert_at] = list(tracks)
+        else:
+            self._queue.extend(tracks)
+        self._rebuild_bag()
+        self.emit("queue-changed")
+
+    def clear_queue(self) -> None:
+        self.stop()
+        self._queue = []
+        self._pos = -1
+        self._bag = []
+        self._history = []
+        self.emit("queue-changed")
+
+    def play(self) -> None:
+        if self._stream_pending:
+            # The stream is still being fetched; _stream_ready starts it.
+            return
+        if self.current is None:
+            if self._queue:
+                self._pos = 0
+                self._start_current()
+            return
+        self._playbin.set_state(Gst.State.PLAYING)
+
+    def pause(self) -> None:
+        self._playbin.set_state(Gst.State.PAUSED)
+
+    def toggle(self) -> None:
+        if self.current is None:
+            self.play()
+        elif self._playing:
+            self.pause()
+        else:
+            self.play()
+
+    def stop(self) -> None:
+        self._stream_token += 1
+        self._set_loading(False)
+        self._playbin.set_state(Gst.State.READY)
+        self._set_playing(False)
+        self.emit("position-changed", 0.0, self._duration)
+
+    def _start_current(self) -> None:
+        self._stream_token += 1
+        self._set_loading(False)
+        track = self.current
+        if track is None:
+            self.stop()
+            return
+        if track.stream_url:
+            self._start_stream(track)
+            return
+        if not os.path.exists(track.path):
+            self.emit("error", f"File not found: {os.path.basename(track.path)}")
+            self._fail_and_advance()
+            return
+        self._duration = float(track.duration or 0.0)
+        self._playbin.set_state(Gst.State.READY)
+        self._playbin.set_property("uri", GLib.filename_to_uri(track.path, None))
+        self._playbin.set_state(Gst.State.PLAYING)
+        self._playbin.set_property("volume", self._volume if not self._muted else 0.0)
+        self.emit("track-changed")
+        self.emit("position-changed", 0.0, self._duration)
+
+    # ---------------------------------------------------------------- streaming
+
+    def _start_stream(self, track: Track) -> None:
+        """Fetch a YouTube track into the cache off the main loop, then play it."""
+        from . import stream as stream_module
+
+        token = self._stream_token
+        self._set_loading(True)
+        self._errors = 0
+        self._duration = float(track.duration or 0.0)
+        # Stop the previous source but keep its URI: blanking the uri makes
+        # playbin raise "Internal data stream error" asynchronously. play() is
+        # a no-op while a stream is pending, so nothing can restart it.
+        self._playbin.set_state(Gst.State.READY)
+        self._set_playing(False)
+        self.emit("track-changed")
+        self.emit("position-changed", 0.0, self._duration)
+
+        def work() -> None:
+            try:
+                info = stream_module.prepare(track.stream_url or track.path)
+            except Exception as exc:  # network, yt-dlp, or a dead video
+                GLib.idle_add(self._stream_failed, token, str(exc))
+                return
+            GLib.idle_add(self._stream_ready, token, info)
+
+        threading.Thread(target=work, name="musika-stream", daemon=True).start()
+
+    def _stream_ready(self, token: int, info: dict) -> bool:
+        if token != self._stream_token or self.current is None:
+            return False
+        path = info.get("path") or ""
+        if not path or not os.path.isfile(path):
+            self._set_loading(False)
+            self.emit("error", "Could not fetch that track from YouTube.")
+            self._fail_and_advance()
+            return False
+        self._set_loading(False)
+        current = self.current
+        if current is not None:
+            if not current.duration:
+                current.duration = info.get("duration") or None
+            if info.get("art_path"):
+                current.art_path = info["art_path"]
+        self._duration = float(info.get("duration") or self._duration or 0.0)
+        self._playbin.set_property("uri", GLib.filename_to_uri(path, None))
+        self._playbin.set_state(Gst.State.PLAYING)
+        self._playbin.set_property("volume", self._volume if not self._muted else 0.0)
+        self._set_playing(True)
+        self.emit("track-changed")
+        self.emit("position-changed", 0.0, self._duration)
+        self._prefetch_next()
+        return False
+
+    def _prefetch_next(self) -> None:
+        """Fetch the next queued stream track while this one plays."""
+        index = self._pos + 1
+        if index >= len(self._queue):
+            return
+        upcoming = self._queue[index]
+        url = upcoming.stream_url or ""
+        if not url or url in self._prefetching:
+            return
+        self._prefetching.add(url)
+        from . import stream as stream_module
+
+        def work() -> None:
+            try:
+                stream_module.prepare(url)
+            except Exception:
+                pass
+            finally:
+                GLib.idle_add(self._prefetching.discard, url)
+
+        threading.Thread(target=work, name="musika-prefetch", daemon=True).start()
+
+    def _stream_failed(self, token: int, message: str) -> bool:
+        if token != self._stream_token:
+            return False
+        self._set_loading(False)
+        self.emit("error", f"Could not play that link: {message}")
+        self._fail_and_advance()
+        return False
+
+    def _fail_and_advance(self) -> None:
+        self._errors += 1
+        if self._errors > 8:
+            self.stop()
+            self.emit("error", "Stopped after too many unplayable files.")
+            return
+        index = self._next_index()
+        if index is None:
+            self.stop()
+        else:
+            self._pos = index
+            self._start_current()
+
+    def play_index(self, index: int) -> None:
+        if 0 <= index < len(self._queue):
+            self._history.append(self._pos)
+            self._pos = index
+            self._start_current()
+            self.play()
+
+    def next(self, user: bool = True) -> None:
+        if not self._queue:
+            return
+        if user:
+            self._errors = 0
+        if self._repeat == "one" and not user:
+            self._restart()
+            return
+        index = self._next_index()
+        if index is None:
+            self.stop()
+            return
+        self._history.append(self._pos)
+        self._pos = index
+        self._start_current()
+
+    def previous(self) -> None:
+        if not self._queue:
+            return
+        if self.position > 3.0:
+            self.seek(0.0)
+            return
+        if self._history:
+            self._pos = self._history.pop()
+        elif self._pos > 0:
+            self._pos -= 1
+        else:
+            self._pos = 0
+        self._start_current()
+
+    def _restart(self) -> None:
+        self.seek(0.0)
+        self._playbin.set_state(Gst.State.PLAYING)
+
+    def _next_index(self) -> Optional[int]:
+        if not self._queue:
+            return None
+        if self._shuffle:
+            if not self._bag:
+                if self._repeat != "all":
+                    return None
+                self._rebuild_bag(keep_current=False)
+                if not self._bag:
+                    return None
+            return self._bag.pop(0)
+        candidate = self._pos + 1
+        if candidate >= len(self._queue):
+            if self._repeat == "all":
+                return 0
+            return None
+        return candidate
+
+    def _rebuild_bag(self, keep_current: bool = True) -> None:
+        indices = list(range(len(self._queue)))
+        random.shuffle(indices)
+        if keep_current and self._pos in indices and len(indices) > 1:
+            indices.remove(self._pos)
+        self._bag = indices
+
+    # ---------------------------------------------------------------- controls
+
+    def seek(self, seconds: float) -> None:
+        if self.current is None or self._stream_pending:
+            return
+        seconds = max(0.0, min(seconds, max(self._duration, 0.0)))
+        self._playbin.seek_simple(
+            Gst.Format.TIME,
+            Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+            int(seconds * Gst.SECOND),
+        )
+
+    def seek_fraction(self, fraction: float) -> None:
+        if self._duration > 0:
+            self.seek(max(0.0, min(1.0, fraction)) * self._duration)
+
+    def set_volume(self, volume: float) -> None:
+        self._volume = max(0.0, min(1.0, volume))
+        self._apply_volume()
+        self.emit("volume-changed", self._volume)
+
+    def set_muted(self, muted: bool) -> None:
+        self._muted = muted
+        self._apply_volume()
+        self.emit("volume-changed", self._volume)
+
+    def _apply_volume(self) -> None:
+        self._playbin.set_property("volume", 0.0 if self._muted else self._volume)
+
+    def set_shuffle(self, shuffle: bool) -> None:
+        self._shuffle = bool(shuffle)
+        self._rebuild_bag()
+        self.emit("shuffle-changed", self._shuffle)
+
+    def set_repeat(self, mode: str) -> None:
+        self._repeat = mode if mode in REPEAT_MODES else "off"
+        self.emit("repeat-changed", self._repeat)
+
+    def cycle_repeat(self) -> str:
+        index = REPEAT_MODES.index(self._repeat)
+        self._repeat = REPEAT_MODES[(index + 1) % len(REPEAT_MODES)]
+        self.emit("repeat-changed", self._repeat)
+        return self._repeat
+
+    # -------------------------------------------------------------------- gst
+
+    def _set_playing(self, playing: bool) -> None:
+        if playing != self._playing:
+            self._playing = playing
+            self.emit("playing-changed", playing)
+
+    def _set_loading(self, loading: bool) -> None:
+        if loading != self._stream_pending:
+            self._stream_pending = loading
+            self.emit("loading-changed", loading)
+
+    def _tick(self) -> bool:
+        try:
+            state = self._playbin.get_state(0)[1]
+            self._set_playing(state == Gst.State.PLAYING)
+            if self._stream_pending:
+                return True
+            current = self.current
+            if current is not None:
+                ok, position = self._playbin.query_position(Gst.Format.TIME)
+                if ok:
+                    self.emit("position-changed", position / Gst.SECOND, self._duration)
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            sys.stderr.flush()
+        return True
+
+    def _on_bus_message(self, _bus, message: Gst.Message) -> None:
+        if message.type == Gst.MessageType.EOS:
+            # Never change pipeline state from inside a bus callback: the
+            # streaming thread can be waiting on the same main context.
+            GLib.idle_add(self._handle_eos)
+        elif message.type == Gst.MessageType.ERROR:
+            error, _debug = message.parse_error()
+            GLib.idle_add(self._handle_error, error.message)
+        elif message.type == Gst.MessageType.DURATION_CHANGED:
+            ok, duration = self._playbin.query_duration(Gst.Format.TIME)
+            if ok and duration > 0:
+                self._duration = duration / Gst.SECOND
+        elif message.type == Gst.MessageType.STATE_CHANGED:
+            if message.src == self._playbin:
+                _old, new, _pending = message.parse_state_changed()
+                self._set_playing(new == Gst.State.PLAYING)
+
+    def _handle_eos(self) -> bool:
+        self.next(user=False)
+        return False
+
+    def _handle_error(self, message: str) -> bool:
+        if self._stream_pending:
+            # Tearing down the previous source while the next stream downloads
+            # can surface a stale "data stream error"; ignore it.
+            return False
+        self.emit("error", message)
+        self._fail_and_advance()
+        return False
+
+    def shutdown(self) -> None:
+        if self._tick_source:
+            GLib.source_remove(self._tick_source)
+            self._tick_source = 0
+        self._playbin.set_state(Gst.State.NULL)

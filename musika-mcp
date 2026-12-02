@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# MCP stdio server for Musika (for OpenCode and other MCP clients).
+set -e
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m musika.mcp_server "$@"

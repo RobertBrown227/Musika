@@ -1,0 +1,375 @@
+/* Musika — interface polish on top of libadwaita defaults */
+
+.cover-art {
+  background-color: alpha(@window_fg_color, 0.07);
+  border-radius: 10px;
+}
+
+.cover-art.circular {
+  border-radius: 9999px;
+}
+
+.album-tile {
+  padding: 8px;
+  border-radius: 14px;
+  transition: background-color 120ms ease-out, box-shadow 140ms ease-out;
+}
+
+.album-tile:hover {
+  background-color: alpha(@window_fg_color, 0.06);
+  box-shadow: 0 4px 14px alpha(black, 0.18);
+}
+
+/* The grid needs a selectable FlowBox for clicks; hide its selection chrome. */
+flowbox > flowboxchild,
+flowbox > flowboxchild:selected,
+flowbox > flowboxchild:focus,
+flowbox > flowboxchild:selected:focus {
+  background-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
+.compact-album-tile {
+  padding: 4px 10px 4px 4px;
+  border-radius: 10px;
+}
+
+.compact-album-tile:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.track-row {
+  border-radius: 8px;
+  padding: 5px 4px;
+  min-height: 44px;
+  transition: background-color 100ms ease-out;
+}
+
+.track-row:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.track-row.playing .body {
+  color: @accent_color;
+  font-weight: 600;
+}
+
+listview.track-list > row {
+  padding: 0;
+  background-color: transparent;
+}
+
+listview.track-list > row:selected {
+  background-color: transparent;
+}
+
+.player-bar {
+  background-color: @headerbar_bg_color;
+  border-top: 1px solid alpha(@borders, 0.7);
+}
+
+.nav-list {
+  background: transparent;
+}
+
+.nav-list > row {
+  border-radius: 8px;
+  margin-bottom: 2px;
+}
+
+.nav-list > row:hover {
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.nav-list > row:selected {
+  background-color: alpha(@accent_bg_color, 0.18);
+}
+
+.nav-list > row:selected label {
+  color: @accent_color;
+  font-weight: 600;
+}
+
+.avatar-circle {
+  background-color: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+  border-radius: 9999px;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.avatar-initials {
+  color: @accent_color;
+  font-weight: 700;
+}
+
+.avatar-initials-large {
+  font-size: 56px;
+}
+
+.compilation-badge {
+  background-color: alpha(@accent_bg_color, 0.14);
+  color: @accent_color;
+  border-radius: 9999px;
+  padding: 1px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.icon-tile {
+  background-color: alpha(@accent_bg_color, 0.14);
+  border-radius: 9px;
+  color: @accent_color;
+}
+
+listview.artist-list > row {
+  padding: 2px;
+  border-radius: 10px;
+  background-color: transparent;
+}
+
+listview.artist-list > row:hover {
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+listview.artist-list > row:selected {
+  background-color: transparent;
+}
+
+boxed-list > row {
+  border-radius: 10px;
+}
+
+.accent {
+  color: @accent_color;
+}
+
+.assistant-bubble {
+  padding: 10px 14px;
+  border-radius: 14px;
+}
+
+.assistant-user {
+  background-color: alpha(@accent_bg_color, 0.22);
+}
+
+.assistant-bot {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.assistant-error {
+  background-color: alpha(@destructive_bg_color, 0.18);
+}
+
+/* Structured results the assistant drops into the chat */
+
+.assistant-card {
+  background-color: @window_bg_color;
+  border: 1px solid alpha(@borders, 0.9);
+  border-radius: 12px;
+  padding-bottom: 2px;
+}
+
+.assistant-card-header {
+  padding: 8px 12px 2px 12px;
+}
+
+.assistant-card-rows {
+  margin-top: 2px;
+}
+
+button.assistant-card-row {
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+
+.assistant-card-row:hover {
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.assistant-card-footer {
+  padding: 8px 12px 8px 12px;
+}
+
+.yt-thumb {
+  border-radius: 8px;
+  background-color: alpha(@window_fg_color, 0.08);
+}
+
+.mini-player-window {
+  background-color: transparent;
+}
+
+.mini-player-card {
+  background-color: @window_bg_color;
+  border: 1px solid alpha(@borders, 0.8);
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: 0 8px 22px alpha(black, 0.35);
+}
+
+/* ---------------------------------------------------------------- album page */
+
+/* The backdrop paints itself; keep the widget itself transparent. */
+.artwork-backdrop {
+  background: transparent;
+}
+
+.album-hero-cover {
+  border-radius: 12px;
+  border: 1px solid alpha(@window_fg_color, 0.10);
+  box-shadow: 0 14px 34px alpha(black, 0.30);
+}
+
+.album-title {
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.05;
+}
+
+.album-meta {
+  font-size: 13px;
+  opacity: 0.72;
+}
+
+.album-divider {
+  min-height: 1px;
+  background-color: alpha(@window_fg_color, 0.10);
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+/* The track list scrolls over the wash, so it must not paint its own ground. */
+scrolledwindow.plain-scroll,
+scrolledwindow.plain-scroll > viewport,
+scrolledwindow.plain-scroll > viewport > listview,
+listview.track-list {
+  background: transparent;
+  background-color: transparent;
+}
+
+.track-row.playing {
+  background-color: alpha(@accent_bg_color, 0.10);
+}
+
+.track-row.playing:hover {
+  background-color: alpha(@accent_bg_color, 0.14);
+}
+
+/* ------------------------------------------------------------- global search */
+
+.global-search entry {
+  min-width: 280px;
+}
+
+popover.search-popover {
+  min-width: 360px;
+}
+
+popover.search-popover > contents {
+  padding: 6px;
+  border-radius: 14px;
+}
+
+.search-section {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.55;
+  padding: 8px 10px 3px;
+}
+
+.search-row {
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+
+.search-row:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.search-row-title {
+  font-weight: 600;
+}
+
+.search-empty {
+  padding: 16px 12px;
+}
+
+/* ---------------------------------------------------------------- big grid */
+
+.cover-art.wall-tile {
+  border-radius: 0;
+  background-color: alpha(@window_fg_color, 0.04);
+}
+
+/* ------------------------------------------------------- ratings and player */
+
+.player-link {
+  padding: 2px 6px;
+  min-height: 0;
+  border-radius: 6px;
+}
+
+.player-link:hover {
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+.star-rating {
+  background: transparent;
+}
+
+.star-button {
+  padding: 0;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+.star-button image {
+  color: alpha(@window_fg_color, 0.58);
+}
+
+.star-button:hover {
+  background-color: alpha(#ff2d3d, 0.12);
+}
+
+.star-button.active image {
+  color: #ff2d3d;
+}
+
+.favorite-button {
+  padding: 0;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  color: alpha(@window_fg_color, 0.62);
+}
+
+.favorite-button:hover {
+  background-color: alpha(#ff3b5c, 0.12);
+}
+
+.favorite-button.active {
+  color: #ff3b5c;
+  background-color: alpha(#ff3b5c, 0.16);
+}
+
+.row-favorite {
+  color: #ff3b5c;
+}
+
+.row-rating {
+  color: #ff2d3d;
+}
+
+.album-rating {
+  color: #ff2d3d;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.album-favorite {
+  color: #ff3b5c;
+}

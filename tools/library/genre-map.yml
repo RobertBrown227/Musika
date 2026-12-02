@@ -1,0 +1,158 @@
+# genre-map.yml - canonical genre vocabulary + raw-tag mapping for the music library.
+#
+# THIS FILE IS REVIEWED BY HAND. It is the source of truth used by
+# tools/library/tags.py when bulk-retagging genre tags. Nothing here is
+# applied automatically: tags.py only rewrites a file's genre when the raw
+# value is present in `map` below, so every edit to this file is a decision
+# you have made on purpose. genre-audit.csv next to this file shows the same
+# mapping joined to live track counts, so edit here first, then re-apply.
+#
+# How to read an entry:
+#   map: "<raw genre exactly as tagged>" -> { genre, subgenre }
+#   genre    - one of the keys under `canonical`. Never invent a new one
+#              without adding it to `canonical` first.
+#   subgenre - free text, or null. null means "no reliable sub-genre"; it
+#              is also used where the raw tag names a sub-genre the actual
+#              tracks do not fit (see the comments).
+#
+# `canonical.<genre>.subgenres` is the set of sub-genres actually referenced
+# by `map` below. Add to it when you introduce a new one.
+#
+# Matching is done on the exact raw string, case-sensitive, after stripping
+# surrounding whitespace. The library holds 97 distinct genre strings for what
+# is really a dozen genres, so 'Hip Hop', 'Hip  Hop' and 'Hip - Hop' are
+# separate keys. Three further keys at the end exist only in the DB and match
+# no file today; they are kept so a DB-reading pass gets the same answer.
+#
+# 1,111 of 9,358 tracks carry no genre at all (neither tag nor DB) - they
+# appear in genre-audit.csv as '(no genre)' and are deliberately absent from
+# `map` so tags.py leaves them untouched.
+#
+# Values mapped to a null genre are junk or genuinely mixed and need a human
+# decision; they are why `map` is allowed a null genre at all.
+
+# The broad vocabulary. Anything not listed here is not a valid target.
+canonical:
+  Hip-Hop: { subgenres: [East Coast, Gangsta Rap, Hardcore Rap, Old School, UK Hip-Hop, West Coast] }
+  "R&B": { subgenres: [Soul] }
+  Soul: { subgenres: [] }
+  Funk: { subgenres: [] }
+  Rock: { subgenres: [Alternative Rock, Classic Rock, Folk Rock, Glam Rock, Pop Rock, Psychedelic Rock, Rap Rock, "Rock & Roll"] }
+  Metal: { subgenres: [Metalcore] }
+  Punk/Hardcore: { subgenres: [Post-Hardcore] }
+  Indie: { subgenres: [Acoustic Folk, Indie Electronic, Indie Rock] }
+  Pop: { subgenres: [] }
+  Electronic: { subgenres: ["Drum & Bass", Dubstep, Experimental, House, Post-Dubstep] }
+  Dance: { subgenres: [] }
+  Grime: { subgenres: [] }
+  UK Garage: { subgenres: [] }
+  Reggae: { subgenres: [] }
+  Jazz: { subgenres: [] }
+  Blues: { subgenres: [] }
+  Country: { subgenres: [] }
+  Classical: { subgenres: [] }
+  Soundtrack: { subgenres: [] }
+  Comedy: { subgenres: [Comedy Rock] }
+
+# Raw tag string -> canonical pair.
+# Order is by rough frequency within each group; comments flag the dodgy ones.
+map:
+  Hip-Hop: { genre: Hip-Hop, subgenre: null }
+  Rap: { genre: Hip-Hop, subgenre: null }
+  Hip Hop: { genre: Hip-Hop, subgenre: null }
+  Hip  Hop: { genre: Hip-Hop, subgenre: null }  # double space in tag
+  Hip - Hop: { genre: Hip-Hop, subgenre: null }
+  Hip Hop/Rap: { genre: Hip-Hop, subgenre: null }
+  Hip Hop / Rap: { genre: Hip-Hop, subgenre: null }
+  Hip-Hop/Rap: { genre: Hip-Hop, subgenre: null }
+  Rap/Hip-Hop: { genre: Hip-Hop, subgenre: null }
+  "Rap & Hip-Hop": { genre: Hip-Hop, subgenre: null }
+  "Rap & Hip Hop": { genre: Hip-Hop, subgenre: null }
+  "Rap & HipHop": { genre: Hip-Hop, subgenre: null }
+  Rap/Hip Hop: { genre: Hip-Hop, subgenre: null }
+  "[Hip-Hop": { genre: Hip-Hop, subgenre: null }  # truncated tag
+  "[Hip-Hop/Rap]": { genre: Hip-Hop, subgenre: null }  # bracketed tag
+  General Hip Hop: { genre: Hip-Hop, subgenre: null }  # generic tag
+  General Rap: { genre: Hip-Hop, subgenre: null }  # generic tag
+  UK Hip-Hop: { genre: Hip-Hop, subgenre: UK Hip-Hop }
+  UK RAP: { genre: Hip-Hop, subgenre: UK Hip-Hop }
+  Old School Hip-Hop: { genre: Hip-Hop, subgenre: Old School }
+  East Coast Rap: { genre: Hip-Hop, subgenre: East Coast }
+  East Coast Hip-Hop/Hardcore Hip-Hop: { genre: Hip-Hop, subgenre: East Coast }  # M.O.P. albums
+  East Coast Hip-Hop: { genre: Hip-Hop, subgenre: East Coast }  # DB-only value, superseded by the file tag
+  West Coast Rap: { genre: Hip-Hop, subgenre: West Coast }
+  Gangsta Rap: { genre: Hip-Hop, subgenre: Gangsta Rap }
+  Hardcore Rap: { genre: Hip-Hop, subgenre: Hardcore Rap }
+  Christian Rap: { genre: Hip-Hop, subgenre: null }  # mislabel: all 11 rows are Kendrick Lamar 'Hub City Threat'
+  Wu-Tang: { genre: Hip-Hop, subgenre: East Coast }  # group name used as a genre (U-God albums)
+  Hip-Hop/Rap/Wu-Tang: { genre: Hip-Hop, subgenre: East Coast }  # group name used as a genre
+  Queensbridge: { genre: Hip-Hop, subgenre: East Coast }  # place name used as a genre (AZ)
+  New Old School: { genre: Hip-Hop, subgenre: null }  # not a genre; all 18 rows are Immortal Technique
+  Acid Rap: { genre: Hip-Hop, subgenre: null }  # mixtape title used as a genre (Chance The Rapper)
+  Abstract: { genre: Hip-Hop, subgenre: null }  # 10 rows, artist tagged 'Unknown Artist' - cannot verify abstract hip-hop; review
+  "Rap/R&B": { genre: Hip-Hop, subgenre: null }  # rap with R&B hooks; Madvillain rows are plain hip-hop, so no subgenre
+  "Hip Hop/R&B": { genre: Hip-Hop, subgenre: null }
+  Other: { genre: Hip-Hop, subgenre: null }  # grab-bag tag: 91 of 103 rows are hip-hop (Kanye 46, Lost Boyz 16, Warren G 12, B.I.G./Sinatra 12, J. Cole 5); 12 rows on rock/pop albums are mislabelled
+  Mixtape: { genre: Hip-Hop, subgenre: null }  # format, not a genre (Black Hippy)
+  Well Done 3: { genre: Hip-Hop, subgenre: null }  # mixtape title used as a genre (Tyga)
+  atrilli.net: { genre: Hip-Hop, subgenre: null }  # scene URL used as a genre (Nas)
+  www.lost-mixtapes.com: { genre: Hip-Hop, subgenre: null }  # scene URL used as a genre (Big Boi)
+  Industrial/Rap: { genre: Rock, subgenre: Rap Rock }  # Linkin Park / Jay-Z 'Collision Course'
+  Industrial: { genre: Rock, subgenre: Rap Rock }  # DB-only value, superseded by the file tag
+  "R&B": { genre: "R&B", subgenre: null }
+  Rnb: { genre: "R&B", subgenre: null }
+  "R&B/Soul": { genre: "R&B", subgenre: Soul }
+  "Soul and R&B": { genre: "R&B", subgenre: Soul }
+  "Soul And R&B": { genre: "R&B", subgenre: Soul }
+  "General R&B": { genre: "R&B", subgenre: Soul }  # generic tag (Ben E. King / Stax-Atlantic comps)
+  Soul: { genre: Soul, subgenre: null }
+  INTERNATIONAL(POPS): { genre: Soul, subgenre: null }  # catalogue junk tag; all 24 rows are Stevie Wonder
+  ⒀: { genre: "R&B", subgenre: null }  # enclosed-number junk tag; all 14 rows are Beyonce 'BEYONCE'
+  Funk: { genre: Funk, subgenre: null }
+  Blues: { genre: Blues, subgenre: null }
+  Rock: { genre: Rock, subgenre: null }
+  Classic Rock: { genre: Rock, subgenre: Classic Rock }
+  Alternative: { genre: Rock, subgenre: Alternative Rock }
+  "Alternative & Punk": { genre: Rock, subgenre: Alternative Rock }  # iTunes-style tag; rows are alt-rock/emo/pop-punk
+  Alternative Rock: { genre: Rock, subgenre: Alternative Rock }
+  Rock/Pop: { genre: Rock, subgenre: Pop Rock }
+  Pop Rock: { genre: Rock, subgenre: Pop Rock }
+  "Rock & Roll": { genre: Rock, subgenre: "Rock & Roll" }
+  Hard Rock: { genre: Rock, subgenre: null }  # subgenre suppressed: all 13 rows are You Me At Six, not hard rock
+  Prog Rock: { genre: Rock, subgenre: null }  # subgenre suppressed: all 24 rows are Muse, not prog rock
+  Folk Rock: { genre: Rock, subgenre: Folk Rock }
+  Hippie Rock: { genre: Rock, subgenre: Psychedelic Rock }  # The Doors
+  "[RockqStar.Musiq.Blogspot.com]": { genre: Rock, subgenre: null }  # scene URL used as a genre (You Me At Six)
+  Music: { genre: Rock, subgenre: Glam Rock }  # junk tag; all 23 rows are Marc Bolan & T. Rex
+  Metal: { genre: Metal, subgenre: null }
+  Hardcore: { genre: Metal, subgenre: Metalcore }  # Atreyu 'The Curse'
+  Metal/Hardcore: { genre: Metal, subgenre: Metalcore }
+  Post-Hardcore: { genre: Punk/Hardcore, subgenre: Post-Hardcore }
+  Indie: { genre: Indie, subgenre: null }
+  Indie Rock: { genre: Indie, subgenre: Indie Rock }
+  Indie, Electronic: { genre: Indie, subgenre: Indie Electronic }
+  Acoustic: { genre: Indie, subgenre: Acoustic Folk }  # City and Colour 'Sometimes'
+  Electronic: { genre: Electronic, subgenre: null }
+  Electronica: { genre: Electronic, subgenre: null }
+  Electonic: { genre: Electronic, subgenre: null }  # misspelling
+  Experimental: { genre: Electronic, subgenre: null }  # Empire Of The Sun - electropop, not experimental
+  Electronic, Experimental: { genre: Electronic, subgenre: Experimental }
+  Dubstep: { genre: Electronic, subgenre: Dubstep }
+  Post-dubstep: { genre: Electronic, subgenre: Post-Dubstep }
+  House: { genre: Electronic, subgenre: House }
+  "Drum & Bass": { genre: Electronic, subgenre: "Drum & Bass" }
+  Electronica/Dance: { genre: Electronic, subgenre: null }  # The Prodigy and Roll Deep; 'Dance' adds nothing
+  Grime: { genre: Grime, subgenre: null }
+  Grime/Pop: { genre: Grime, subgenre: null }  # Skepta
+  Hip-Hop/Rap,Alternative: { genre: Grime, subgenre: null }  # Skepta 'Konnichiwa'
+  Dance: { genre: Dance, subgenre: null }  # 13 of 14 rows are Justin Timberlake 'Justified' (dance-pop/R&B); 1 is Roll Deep
+  Garage: { genre: UK Garage, subgenre: null }  # UK garage; Craig David / 'UK Garage - The Album'
+  Reggae: { genre: Reggae, subgenre: null }
+  Country: { genre: Country, subgenre: null }
+  Jazz: { genre: Jazz, subgenre: null }
+  Pop: { genre: Pop, subgenre: null }
+  Soundtrack: { genre: Soundtrack, subgenre: null }
+  Comedy: { genre: Comedy, subgenre: null }
+  Comedy; Rock: { genre: Comedy, subgenre: Comedy Rock }  # Tenacious D
+  Game: { genre: null, subgenre: null }  # JUNK - 124 rows of Grand Theft Auto radio rips across 7 stations (Wildstyle=hip-hop, Flash FM=80s pop, Emotion 98.3=R&B, Fever 105=disco/funk, Wave 103=new wave, Espantoso=latin, V-Rock=rock). Review per station.
+  Unknown: { genre: null, subgenre: null }  # 1 row (Eminem 'The Eminem Show'); not a genre - review

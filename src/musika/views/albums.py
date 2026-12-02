@@ -1,0 +1,264 @@
+"""Albums grid and album detail page."""
+
+from __future__ import annotations
+
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("GLib", "2.0")
+from gi.repository import Adw, GLib, Gtk, Pango
+
+from ..models import Album, format_total_duration, plural
+from ..widgets.album_tile import AlbumTile, album_artist_name, compilation_badge
+from ..widgets.artwork_backdrop import ArtworkBackdrop
+from ..widgets.global_search import GlobalSearch
+from ..widgets.cover import Cover
+from ..widgets.rating import FavoriteButton, StarRating
+from ..widgets.track_row import TrackList
+from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
+
+
+def compilation_summary(albums: list[Album]) -> str:
+    tracks = sum(album.track_count for album in albums)
+    duration = sum(album.duration for album in albums)
+    return (
+        f"{plural(len(albums), 'compilation')} • {plural(tracks, 'song')} • "
+        f"{format_total_duration(duration)}"
+    )
+
+
+class AlbumsView(Gtk.Box):
+    __gtype_name__ = "MusikaAlbumsView"
+
+    def __init__(
+        self,
+        window,
+        library,
+        player,
+        *,
+        title: str = "Albums",
+        albums_source=None,
+        summary=None,
+    ):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win = window
+        self.library = library
+        self.player = player
+        self._albums_source = albums_source or library.db.albums
+        self._summary = summary or self._library_summary
+
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.header, _heading = view_header(title)
+        self.count_label = dim_label("", "body")
+        self.header.append(self.count_label)
+        self.content.append(self.header)
+
+        self.flow = Gtk.FlowBox()
+        self.flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.flow.set_activate_on_single_click(True)
+        self.flow.set_homogeneous(False)
+        self.flow.set_column_spacing(20)
+        self.flow.set_row_spacing(26)
+        self.flow.set_min_children_per_line(2)
+        self.flow.set_max_children_per_line(14)
+        self.flow.set_valign(Gtk.Align.START)
+        self.content.append(self.flow)
+
+        self.scroller = scrolled_content(self.content)
+        self.append(self.scroller)
+        self._generation = 0
+        self._pending: list[Album] = []
+        self._fill_source = 0
+        self.reload()
+
+    def reload(self) -> None:
+        self._generation += 1
+        if self._fill_source:
+            GLib.source_remove(self._fill_source)
+            self._fill_source = 0
+        while (child := self.flow.get_first_child()) is not None:
+            self.flow.remove(child)
+        albums = self._albums_source()
+        self.count_label.set_text(self._summary(albums))
+        self._pending = list(albums)
+        self._fill(self._generation)
+
+    def _fill(self, generation: int) -> bool:
+        """Add tiles in time-boxed idle slices so the window keeps painting."""
+        self._fill_source = 0
+        if generation != self._generation:
+            return False
+        deadline = time.monotonic() + 0.008
+        while self._pending and time.monotonic() < deadline:
+            album = self._pending.pop(0)
+            self.flow.append(AlbumTile(album, self.library.covers, self.win.open_album))
+        if self._pending:
+            self._fill_source = GLib.idle_add(self._fill, generation)
+        return False
+
+    def _library_summary(self, albums: list[Album]) -> str:
+        stats = self.library.db.stats()
+        return (
+            f"{plural(len(albums), 'album')} • {plural(stats['tracks'], 'song')} • "
+            f"{format_total_duration(stats['duration'])}"
+        )
+
+
+class AlbumPage(Adw.NavigationPage):
+    __gtype_name__ = "MusikaAlbumPage"
+
+    def __init__(self, window, library, player, album_id: int, focus_track_id: int | None = None):
+        self.window = window
+        self.library = library
+        self.player = player
+        album = library.db.album(album_id)
+        title = album.title if album else "Album"
+        super().__init__(title=title)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(
+            Adw.WindowTitle(
+                title=title, subtitle=album_artist_name(album) if album else ""
+            )
+        )
+        toolbar.add_top_bar(header)
+        self.search_widget = GlobalSearch(window, library)
+        header.pack_end(self.search_widget)
+
+        if album is None:
+            toolbar.set_content(
+                Adw.StatusPage(
+                    title="Album not found",
+                    icon_name="dialog-question-symbolic",
+                    vexpand=True,
+                )
+            )
+            self.set_child(toolbar)
+            return
+
+        tracks = library.db.album_tracks(album_id)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        body.set_margin_top(22)
+        body.set_margin_start(26)
+        body.set_margin_end(26)
+        body.set_margin_bottom(8)
+        body.set_hexpand(True)
+        body.set_vexpand(True)
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
+        cover = Cover(library.covers, 190)
+        cover.set_art(album.art_path)
+        cover.add_css_class("album-hero-cover")
+        cover.set_valign(Gtk.Align.START)
+        hero.append(cover)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        info.set_valign(Gtk.Align.CENTER)
+        info.set_hexpand(True)
+
+        album_title = title_label(album.title, "album-title")
+        album_title.set_ellipsize(Pango.EllipsizeMode.NONE)
+        album_title.set_wrap(True)
+        album_title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        album_title.set_max_width_chars(26)
+        album_title.set_lines(3)
+        info.append(album_title)
+
+        artist_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        artist_row.append(dim_label(album_artist_name(album), "title-3"))
+        if album.is_compilation:
+            artist_row.append(compilation_badge())
+        info.append(artist_row)
+
+        meta_parts = []
+        if album.year:
+            meta_parts.append(str(album.year))
+        meta_parts.append(plural(album.track_count, "song"))
+        meta_parts.append(format_total_duration(album.duration))
+        info.append(dim_label("  •  ".join(meta_parts), "album-meta"))
+
+        marks = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.favorite = FavoriteButton(20)
+        self.favorite.set_favorite(bool(album.favorite))
+        self.favorite.connect("toggled", self._on_favorite_toggled, album)
+        self.rating = StarRating(18)
+        self.rating.set_rating(album.rating or 0)
+        self.rating.connect("changed", self._on_rating_changed, album)
+        marks.append(self.favorite)
+        marks.append(self.rating)
+        info.append(marks)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        buttons.set_margin_top(10)
+        play_button = icon_text_button("Play", "media-playback-start-symbolic", suggested=True)
+        play_button.add_css_class("pill")
+        play_button.connect("clicked", lambda _b: window.play_tracks(tracks, 0))
+        shuffle_button = icon_text_button("Shuffle", "media-playlist-shuffle-symbolic")
+        shuffle_button.add_css_class("pill")
+        shuffle_button.connect("clicked", lambda _b: window.play_shuffled(tracks))
+        buttons.append(play_button)
+        buttons.append(shuffle_button)
+        info.append(buttons)
+        hero.append(info)
+        body.append(hero)
+
+        divider = Gtk.Box()
+        divider.add_css_class("album-divider")
+        body.append(divider)
+
+        track_list = TrackList(
+            window,
+            library,
+            player,
+            show_cover=False,
+            show_album=False,
+            empty_title="This album has no tracks",
+        )
+        track_list.set_tracks(tracks)
+
+        def on_activate(_list, track):
+            index = next((i for i, t in enumerate(tracks) if t.id == track.id), 0)
+            window.play_tracks(tracks, index)
+
+        track_list.connect("activate-track", on_activate)
+        body.append(track_list)
+        track_list.set_vexpand(True)
+
+        if focus_track_id is not None:
+            index = next((i for i, t in enumerate(tracks) if t.id == focus_track_id), None)
+            if index is not None:
+                track_list.focus_index(index)
+
+        # The wash sits behind the whole page, including the track list, and
+        # fades out before the rows start so text never sits on colour.
+        backdrop = ArtworkBackdrop()
+        backdrop.set_from_art(library.covers, album.art_path)
+
+        clamp = Adw.Clamp()
+        clamp.set_maximum_size(1180)
+        clamp.set_tightening_threshold(1060)
+        clamp.set_hexpand(True)
+        clamp.set_vexpand(True)
+        clamp.set_child(body)
+
+        overlay = Gtk.Overlay()
+        overlay.set_child(backdrop)
+        overlay.add_overlay(clamp)
+        overlay.set_vexpand(True)
+        toolbar.set_content(overlay)
+        self.set_child(toolbar)
+
+    def _on_rating_changed(self, _rating, value: int, album: Album) -> None:
+        self.library.db.set_album_rating(album.id, value)
+        album.rating = value
+        self.window.invalidate_favourites()
+
+    def _on_favorite_toggled(self, button, album: Album) -> None:
+        self.library.db.set_album_favorite(album.id, button.get_active())
+        album.favorite = button.get_active()
+        self.window.invalidate_favourites()

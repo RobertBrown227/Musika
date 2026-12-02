@@ -1,0 +1,130 @@
+# Musika — notes for coding agents
+
+Musika is a GTK4/libadwaita music app with a SQLite library. Two interfaces are
+built for automation:
+
+- **`musika-cli`** — JSON command line (works without the app for library and
+  playlist operations; playback needs the app running).
+- **`musika-mcp`** — MCP stdio server exposing the same operations as tools.
+
+Both launch from this repo (`./musika-cli`, `./musika-mcp`) or from
+`~/.local/bin` after `tools/install-local.sh`.
+
+## Workflow
+
+Always discover IDs first; never invent track, album, artist or playlist ids.
+
+```bash
+musika-cli stats
+musika-cli search "paper boats"
+musika-cli playlist-create "Evening"
+musika-cli playlist-add 3 41 42 57
+musika-cli playlist 3
+musika-cli play playlist 3
+musika-cli status
+```
+
+Output shape is stable:
+
+```json
+{"ok": true, "data": ...}
+{"ok": false, "error": "message"}
+```
+
+Add `--compact` for single-line JSON when parsing.
+
+## In-app assistant
+
+Musika also has an assistant panel (**Ctrl+K** / “Ask Musika”). It runs OpenCode
+with `.opencode/agents/musika.md`, which can only use the `musika_*` tools. The
+model is chosen in the panel and stored as `assistant_model` in the app config.
+Prompts are sent to the selected model provider.
+
+Tool results that carry a `card` key are rendered as widgets in the chat rather
+than text — `show_tracks` (song list with Play/Queue), `propose_playlist`
+(track list with a Save button; nothing is written until clicked) and
+`find_online` (YouTube results that stream in the player). `src/musika/suggest.py`
+builds those payloads and `src/musika/widgets/assistant_cards.py` draws them.
+The agent prompt tells the model never to list songs in prose.
+
+YouTube support lives in `src/musika/stream.py`. `yt-dlp` handles search
+(`ytsearch` plus the playlist-filtered results page). Playback does **not** hand
+a YouTube URL to GStreamer: YouTube's DASH audio cannot be seeked that way (m4a
+refuses the seek, webm jumps to the end) and the signed URLs start 403-ing after
+a minute. Instead `prepare()` downloads the audio into
+`~/.cache/musika/streams` and the player plays that file, so scrub, seek and
+replay all behave like a local track. Playlist links queue `Track`s with
+`stream_url` set and each is fetched when it starts. Metadata is cached for a
+day in `~/.cache/musika/streams.json`; audio is pruned to `stream_cache_mb`
+(default 2048). `ytdlp_bin` (config) or `MUSIKA_YTDLP` override the binary path.
+Keep cover art in `~/.cache/musika/youtube` — never in the audio cache folder,
+because `_cached_file` looks up tracks by id there.
+
+While a track is being fetched the player sets `_stream_pending`; `play()` and
+`seek()` are no-ops until `_stream_ready` sets the file URI (otherwise playbin
+restarts the previous song), and `_handle_error` ignores stale pipeline errors
+during that window.
+
+Provider API keys are managed in the app (main menu → **AI Providers…**) and
+stored in the system keyring via `musika/secrets.py` (or a 0600 fallback file).
+Never write API keys into `config.json`, `opencode.jsonc`, or the repo; the
+assistant injects the stored keys into its OpenCode subprocess as environment
+variables.
+
+## Commands
+
+| Area | Commands |
+|---|---|
+| Library | `stats`, `albums`, `artists`, `tracks [--order --limit --offset]`, `album ID`, `artist ID`, `genres`, `search QUERY [--limit]` |
+| Playlists | `playlists`, `playlist ID`, `playlist-create NAME`, `playlist-rename ID NAME`, `playlist-delete ID`, `playlist-add ID TRACK_ID...`, `playlist-remove ID TRACK_ID...` |
+| Playback | `play album\|artist\|playlist\|track ID [--shuffle]`, `play ids 1,2,3 [--shuffle]`, `pause`, `resume`, `toggle`, `stop`, `next`, `previous`, `seek SECONDS`, `volume 0..1`, `shuffle on\|off`, `repeat off\|all\|one` |
+| Queue | `queue add TRACK_ID... [--next]`, `queue clear` |
+| Library admin | `scan [--force]`, `add-folder PATH`, `compilations` |
+| App | `theme system\|light\|dark` |
+
+## Rules
+
+- Library and playlist writes go straight to SQLite and work with the app closed.
+  The app refreshes itself over D-Bus when it is running.
+- Playback commands fail with `"Musika is not running..."` if the app is closed.
+  Do not try to launch a GUI from a script.
+- `delete_playlist` / `playlist-delete` remove a playlist only, never audio files.
+  Ask the user before deleting.
+- Scanning is incremental; `--force` re-reads tags for every file (slow).
+- Metadata lives in the files. The app reads tags but never writes them;
+  `tools/library/` contains the maintenance scripts that do (see below).
+- `compilations` lists albums flagged as Various Artists compilations.
+
+## Library maintenance tools
+
+`tools/library/` holds the scripts used to clean and keep the library tidy.
+They are not part of the app and default to a dry run.
+
+| Script | Purpose |
+|---|---|
+| `audit.py [--deep]` | Health report: missing tags, art, duplicates, genre spread |
+| `dump_tags.py` | Full tag dump to JSONL (the undo log before bulk edits) |
+| `clean.py --apply` | Remove AppleDouble `._*`, `.DS_Store`, `.part`, scene cruft |
+| `tags.py --apply` | Album artist, artist aliases, track/disc/year, genre map |
+| `organise.py --apply` | Move to `Artist/Year - Album/[Disc N/]NN - Title` |
+| `dedupe.py --apply` | Move same-album byte-identical copies to `~/Music-dupes` |
+| `fetch_album_art.py --apply` | Fill missing `cover.jpg` from CAA / Deezer / iTunes |
+| `fetch_artist_art.py` | Cache artist portraits in `~/.cache/musika/artists` |
+| `sync_artist_art.py --apply` | Copy that mapping into `artists.image_path` |
+| `backfill_years.py --apply` | Fill missing years from MusicBrainz / Deezer |
+| `rescan.py --force` | Full scan without the CLI's 5 minute cap |
+- Prefer `search` + `playlist-add` over editing the database directly.
+
+## MCP
+
+The MCP tools mirror the CLI (`get_status`, `search_library`, `list_albums`,
+`create_playlist`, `add_to_playlist`, `play`, `seek`, `set_volume`, ...), plus
+the assistant-only card and streaming tools: `show_tracks`, `propose_playlist`,
+`find_online`, `play_online`. Use the same ID-first workflow; every tool returns
+JSON text.
+
+Configuration for OpenCode: see `opencode.example.jsonc` or use
+
+```bash
+opencode mcp add musika -- /home/rob/Desktop/Musika/musika-mcp
+```

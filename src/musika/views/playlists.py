@@ -1,0 +1,217 @@
+"""Playlists browser and playlist detail page."""
+
+from __future__ import annotations
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk
+
+from ..models import format_total_duration, plural
+from ..widgets.cover import IconTile
+from ..widgets.global_search import GlobalSearch
+from ..widgets.track_row import TrackList
+from .common import dim_label, icon_text_button, prompt_text, scrolled_content, title_label, view_header
+
+
+class PlaylistsView(Gtk.Box):
+    __gtype_name__ = "MusikaPlaylistsView"
+
+    def __init__(self, window, library, player):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win = window
+        self.library = library
+        self.player = player
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        titles.append(title_label("Playlists", "title-1"))
+        self.count_label = dim_label("", "body")
+        titles.append(self.count_label)
+        header.append(titles)
+        new_button = icon_text_button("New Playlist", "list-add-symbolic", suggested=True)
+        new_button.add_css_class("pill")
+        new_button.set_valign(Gtk.Align.CENTER)
+        new_button.connect("clicked", lambda _b: self.create_playlist())
+        header.append(new_button)
+        content.append(header)
+
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.list.add_css_class("boxed-list")
+        self.list.connect("row-activated", self._on_row_activated)
+        content.append(self.list)
+
+        self.append(scrolled_content(content))
+        self.reload()
+
+    def reload(self) -> None:
+        while (child := self.list.get_first_child()) is not None:
+            self.list.remove(child)
+        playlists = self.library.db.playlists()
+        self.count_label.set_text(plural(len(playlists), "playlist"))
+        if not playlists:
+            placeholder = Adw.ActionRow()
+            placeholder.set_title("No playlists yet")
+            placeholder.set_subtitle("Create one, then right-click any song to add it.")
+            placeholder.set_activatable(False)
+            self.list.append(placeholder)
+            return
+        for playlist in playlists:
+            row = Adw.ActionRow()
+            row.set_title(playlist.name)
+            row.set_subtitle(
+                f"{plural(playlist.track_count, 'song')} • {format_total_duration(playlist.duration)}"
+            )
+            row.set_activatable(True)
+            row.playlist_id = playlist.id
+            row.add_prefix(IconTile("view-list-symbolic", 40))
+            arrow = Gtk.Image(icon_name="go-next-symbolic")
+            arrow.add_css_class("dim-label")
+            row.add_suffix(arrow)
+            self.list.append(row)
+
+    def _on_row_activated(self, _list, row) -> None:
+        playlist_id = getattr(row, "playlist_id", None)
+        if playlist_id:
+            self.win.open_playlist(playlist_id)
+
+    def create_playlist(self) -> None:
+        def create(name: str) -> None:
+            playlist_id = self.library.db.create_playlist(name)
+            self.reload()
+            self.win.open_playlist(playlist_id)
+
+        prompt_text(
+            self.win,
+            heading="New Playlist",
+            body="Give your playlist a name.",
+            action="Create",
+            on_accept=create,
+        )
+
+
+class PlaylistPage(Adw.NavigationPage):
+    __gtype_name__ = "MusikaPlaylistPage"
+
+    def __init__(self, window, library, player, playlist_id: int):
+        playlist = library.db.playlist(playlist_id)
+        name = playlist.name if playlist else "Playlist"
+        super().__init__(title=name)
+        self.window = window
+        self.library = library
+        self.player = player
+        self.playlist_id = playlist_id
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(
+            Adw.WindowTitle(
+                title=name,
+                subtitle=(
+                    f"{plural(playlist.track_count, 'song')} • {format_total_duration(playlist.duration)}"
+                    if playlist
+                    else ""
+                ),
+            )
+        )
+        self.search_widget = GlobalSearch(window, library)
+        header.pack_end(self.search_widget)
+        toolbar.add_top_bar(header)
+
+        if playlist is None:
+            toolbar.set_content(
+                Adw.StatusPage(title="Playlist not found", icon_name="dialog-question-symbolic", vexpand=True)
+            )
+            self.set_child(toolbar)
+            return
+
+        rename_button = Gtk.Button(icon_name="document-edit-symbolic")
+        rename_button.add_css_class("flat")
+        rename_button.set_tooltip_text("Rename playlist")
+        rename_button.connect("clicked", lambda _b: self._rename(name))
+        delete_button = Gtk.Button(icon_name="user-trash-symbolic")
+        delete_button.add_css_class("flat")
+        delete_button.set_tooltip_text("Delete playlist")
+        delete_button.connect("clicked", lambda _b: self._delete(name))
+        header.pack_end(delete_button)
+        header.pack_end(rename_button)
+
+        tracks = library.db.playlist_tracks(playlist_id)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        top.set_margin_top(14)
+        top.set_margin_start(24)
+        top.set_margin_end(24)
+        top.append(title_label(name, "title-1"))
+
+        spacer = Gtk.Box(hexpand=True)
+        top.append(spacer)
+
+        play_button = icon_text_button("Play", "media-playback-start-symbolic", suggested=True)
+        play_button.add_css_class("pill")
+        play_button.connect("clicked", lambda _b: window.play_tracks(tracks, 0))
+        shuffle_button = icon_text_button("Shuffle", "media-playlist-shuffle-symbolic")
+        shuffle_button.add_css_class("pill")
+        shuffle_button.connect("clicked", lambda _b: window.play_shuffled(tracks))
+        top.append(play_button)
+        top.append(shuffle_button)
+        body.append(top)
+
+        self.track_list = TrackList(
+            window,
+            library,
+            player,
+            playlist_id=playlist_id,
+            empty_title="This playlist is empty",
+            empty_description="Right-click a song and choose “Add to playlist”.",
+        )
+        self.track_list.set_tracks(tracks)
+        self.track_list.set_vexpand(True)
+
+        def on_activate(_list, track):
+            index = next((i for i, t in enumerate(tracks) if t.id == track.id), 0)
+            window.play_tracks(tracks, index)
+
+        self.track_list.connect("activate-track", on_activate)
+        body.append(self.track_list)
+        toolbar.set_content(body)
+        self.set_child(toolbar)
+
+    def _rename(self, current: str) -> None:
+        def rename(name: str) -> None:
+            self.library.db.rename_playlist(self.playlist_id, name)
+            self.window.refresh_playlists()
+            self.window.nav.pop()
+            self.window.open_playlist(self.playlist_id)
+
+        prompt_text(
+            self.window,
+            heading="Rename Playlist",
+            value=current,
+            action="Rename",
+            on_accept=rename,
+        )
+
+    def _delete(self, name: str) -> None:
+        dialog = Adw.AlertDialog(
+            heading=f"Delete “{name}”?",
+            body="The playlist is removed. Your audio files are untouched.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("delete", "Delete")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def on_response(_dialog, response: str) -> None:
+            if response != "delete":
+                return
+            self.library.db.delete_playlist(self.playlist_id)
+            self.window.refresh_playlists()
+            self.window.nav.pop()
+
+        dialog.connect("response", on_response)
+        dialog.present(self.window)

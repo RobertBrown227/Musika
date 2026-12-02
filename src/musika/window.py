@@ -1,0 +1,754 @@
+"""Main application window."""
+
+from __future__ import annotations
+
+import os
+import random
+import threading
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+from . import APP_ICON, APP_NAME, APP_VERSION
+from . import theme
+from .models import format_total_duration
+from .mini import MiniPlayer
+from .widgets.global_search import GlobalSearch
+from .views.albums import AlbumPage, AlbumsView, compilation_summary
+from .views.biggrid import BigGridView
+from .views.favourites import FavouritesView
+from .views.artists import ArtistPage, ArtistsView
+from .views.assistant import AssistantPage
+from .views.genres import GenrePage, GenresView
+from .views.playlists import PlaylistPage, PlaylistsView
+from .views.search import SearchView
+from .views.songs import SongsView
+from .views.common import icon_text_button
+from .widgets.player_bar import PlayerBar
+
+NAV_ITEMS = (
+    ("albums", "Albums", "view-grid-symbolic"),
+    ("favourites", "Favourites", "emblem-favorite-symbolic"),
+    ("biggrid", "Big Grid", "view-app-grid-symbolic"),
+    ("compilations", "Compilations", "media-optical-symbolic"),
+    ("songs", "Songs", "audio-x-generic-symbolic"),
+    ("artists", "Artists", "avatar-default-symbolic"),
+    ("genres", "Genres", "folder-music-symbolic"),
+    ("playlists", "Playlists", "view-list-symbolic"),
+)
+
+
+class MusikaWindow(Adw.ApplicationWindow):
+    __gtype_name__ = "MusikaWindow"
+
+    def __init__(self, application, library, player):
+        super().__init__(application=application, title=APP_NAME)
+        self.library = library
+        self.player = player
+        self._current_view = "albums"
+        self._stale_views: set[str] = set()
+        self._assistant_page = None
+        self._mini = None
+        self._tray = None
+        self._quitting = False
+
+        config = library.config
+        self.set_default_size(
+            int(config.get("window_width") or 1180), int(config.get("window_height") or 760)
+        )
+        self.set_size_request(720, 480)
+
+        self._install_actions()
+        self._build_ui()
+
+        self.library.connect("changed", self._on_library_changed)
+        self.library.connect("scan-started", self._on_scan_started)
+        self.library.connect("scan-progress", self._on_scan_progress)
+        self.library.connect("scan-finished", self._on_scan_finished)
+        self.library.connect("error", lambda _lib, message: self.toast(message))
+        self.player.connect("error", lambda _p, message: self.toast(message))
+        self.connect("close-request", self._on_close)
+
+        if config.get("window_maximized"):
+            self.maximize()
+
+    # ------------------------------------------------------------------- setup
+
+    def _install_actions(self) -> None:
+        group = Gio.SimpleActionGroup()
+        handlers = {
+            "add-folder": self.add_music_folder,
+            "rescan": self.rescan,
+            "about": self._show_about,
+            "quit": self.close,
+            "toggle-play": self.player.toggle,
+            "next": lambda: self.player.next(),
+            "previous": self.player.previous,
+            "focus-search": self.focus_search,
+            "toggle-sidebar": self._toggle_sidebar,
+            "open-assistant": self.open_assistant,
+            "ai-providers": self.open_providers,
+            "mini-player": self.toggle_mini_player,
+            "quit-app": self.quit_app,
+        }
+        for name, handler in handlers.items():
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _action, _param, fn=handler: fn())
+            group.add_action(action)
+
+        close_to_tray = Gio.SimpleAction.new_stateful(
+            "close-to-tray",
+            None,
+            GLib.Variant.new_boolean(bool(self.library.config.get("close_to_tray", True))),
+        )
+        close_to_tray.connect("change-state", self._on_close_to_tray)
+        group.add_action(close_to_tray)
+        self._close_to_tray_action = close_to_tray
+
+        scheme = self.library.config.get("color_scheme") or "system"
+        color_action = Gio.SimpleAction.new_stateful(
+            "color-scheme", GLib.VariantType.new("s"), GLib.Variant.new_string(scheme)
+        )
+        color_action.connect("activate", self._on_color_scheme)
+        group.add_action(color_action)
+        self._color_action = color_action
+
+        self.insert_action_group("win", group)
+
+        app = self.get_application()
+        if app is not None:
+            app.set_accels_for_action("win.focus-search", ["<Control>f"])
+            app.set_accels_for_action("win.open-assistant", ["<Control>k"])
+            app.set_accels_for_action("win.rescan", ["<Control>r"])
+            app.set_accels_for_action("win.toggle-play", ["<Control>p"])
+            app.set_accels_for_action("win.toggle-sidebar", ["F9"])
+            app.set_accels_for_action("win.mini-player", ["<Control>m"])
+            app.set_accels_for_action("win.next", ["<Control>Right"])
+            app.set_accels_for_action("win.previous", ["<Control>Left"])
+
+    def _on_color_scheme(self, action: Gio.SimpleAction, param) -> None:
+        self.apply_theme(param.get_string())
+
+    def apply_theme(self, scheme: str) -> str:
+        scheme = theme.apply(scheme)
+        self.library.config.set("color_scheme", scheme)
+        action = getattr(self, "_color_action", None)
+        if action is not None:
+            action.set_state(GLib.Variant.new_string(scheme))
+        return scheme
+
+    def _build_ui(self) -> None:
+        self.split = Adw.OverlaySplitView()
+        self.split.set_min_sidebar_width(220)
+        self.split.set_max_sidebar_width(300)
+        self.split.set_sidebar_width_fraction(0.23)
+        self.split.set_sidebar(self._build_sidebar())
+        self.split.set_content(self._build_content())
+        self.split.set_show_sidebar(bool(self.library.config.get("sidebar_visible", True)))
+        self.split.connect("notify::show-sidebar", lambda *_: self._update_sidebar_button())
+        self.set_content(self.split)
+
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
+        narrow.add_setter(self.split, "collapsed", True)
+        narrow.add_setter(self.split, "show-sidebar", False)
+        self.add_breakpoint(narrow)
+
+    def _toggle_sidebar(self) -> None:
+        show = not self.split.get_show_sidebar()
+        self.split.set_show_sidebar(show)
+        self.library.config.set("sidebar_visible", show)
+        self._update_sidebar_button()
+
+    def _update_sidebar_button(self) -> None:
+        if not hasattr(self, "sidebar_button"):
+            return
+        visible = self.split.get_show_sidebar()
+        self.sidebar_button.set_icon_name(
+            "sidebar-hide-symbolic" if visible else "sidebar-show-symbolic"
+        )
+        self.sidebar_button.set_tooltip_text(
+            "Hide sidebar" if visible else "Show sidebar"
+        )
+
+    def _build_sidebar(self) -> Adw.ToolbarView:
+        toolbar = Adw.ToolbarView()
+
+        header = Adw.HeaderBar()
+        header.set_show_end_title_buttons(False)
+
+        self.scan_button = Gtk.Button()
+        self.scan_button.add_css_class("flat")
+        self.scan_button.set_tooltip_text("Rescan library")
+        self.scan_button.connect("clicked", lambda _b: self.rescan())
+        scan_stack = Gtk.Stack()
+        scan_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.scan_icon = Gtk.Image(icon_name="view-refresh-symbolic")
+        self.scan_spinner = Gtk.Spinner()
+        scan_stack.add_named(self.scan_icon, "icon")
+        scan_stack.add_named(self.scan_spinner, "spinner")
+        self.scan_stack = scan_stack
+        self.scan_button.set_child(scan_stack)
+        header.pack_start(self.scan_button)
+
+        menu_button = Gtk.MenuButton()
+        menu_button.set_icon_name("open-menu-symbolic")
+        menu_button.set_tooltip_text("Main menu")
+        menu = Gio.Menu()
+        library_section = Gio.Menu()
+        library_section.append("Add Music Folder…", "win.add-folder")
+        library_section.append("Rescan Library", "win.rescan")
+        menu.append_section(None, library_section)
+
+        view_section = Gio.Menu()
+        view_section.append("Toggle Sidebar", "win.toggle-sidebar")
+        view_section.append("Mini Player", "win.mini-player")
+        view_section.append("Minimize to Tray", "win.close-to-tray")
+        appearance = Gio.Menu()
+        for label, value in (("System", "system"), ("Light", "light"), ("Dark", "dark")):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value(
+                "win.color-scheme", GLib.Variant("s", value)
+            )
+            appearance.append_item(item)
+        view_section.append_submenu("Appearance", appearance)
+        menu.append_section(None, view_section)
+
+        app_section = Gio.Menu()
+        app_section.append("AI Providers…", "win.ai-providers")
+        app_section.append("About Musika", "win.about")
+        app_section.append("Quit", "win.quit-app")
+        menu.append_section(None, app_section)
+        menu_button.set_menu_model(menu)
+        header.pack_end(menu_button)
+        toolbar.add_top_bar(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        self.nav_list = Gtk.ListBox()
+        self.nav_list.add_css_class("nav-list")
+        self.nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.nav_list.set_margin_top(4)
+        self.nav_list.set_margin_start(6)
+        self.nav_list.set_margin_end(6)
+        self.nav_list.connect("row-selected", self._on_nav_selected)
+        self.nav_rows: dict[str, Gtk.ListBoxRow] = {}
+        for tag, label, icon_name in NAV_ITEMS:
+            row = Gtk.ListBoxRow()
+            row.nav_tag = tag
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_top(8)
+            box.set_margin_bottom(8)
+            box.set_margin_start(10)
+            box.set_margin_end(10)
+            icon = Gtk.Image(icon_name=icon_name)
+            icon.set_pixel_size(16)
+            box.append(icon)
+            text = Gtk.Label(label=label)
+            text.set_xalign(0.0)
+            text.set_hexpand(True)
+            box.append(text)
+            row.set_child(box)
+            self.nav_list.append(row)
+            self.nav_rows[tag] = row
+
+        assistant_row = Gtk.ListBoxRow()
+        assistant_row.assistant = True
+        assistant_row.set_selectable(False)
+        assistant_row.set_activatable(True)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        icon = Gtk.Image(icon_name="user-available-symbolic")
+        icon.set_pixel_size(16)
+        box.append(icon)
+        text = Gtk.Label(label="Ask Musika")
+        text.set_xalign(0.0)
+        text.set_hexpand(True)
+        box.append(text)
+        assistant_row.set_child(box)
+        self.nav_list.append(assistant_row)
+        self.nav_list.connect("row-activated", self._on_nav_activated)
+
+        nav_scroll = Gtk.ScrolledWindow(vexpand=True)
+        nav_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        nav_scroll.set_child(self.nav_list)
+        body.append(nav_scroll)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        footer.set_margin_start(14)
+        footer.set_margin_end(14)
+        footer.set_margin_top(8)
+        footer.set_margin_bottom(14)
+
+        add_button = icon_text_button("Add Music Folder", "folder-new-symbolic")
+        add_button.add_css_class("pill")
+        add_button.connect("clicked", lambda _b: self.add_music_folder())
+        footer.append(add_button)
+
+        self.stats_label = Gtk.Label(label="")
+        self.stats_label.add_css_class("caption")
+        self.stats_label.add_css_class("dim-label")
+        self.stats_label.set_xalign(0.0)
+        self.stats_label.set_ellipsize(3)
+        footer.append(self.stats_label)
+        body.append(footer)
+
+        toolbar.set_content(body)
+        return toolbar
+
+    def _build_content(self) -> Gtk.Widget:
+        outer = Adw.ToolbarView()
+        self.nav = Adw.NavigationView()
+        self.toast_overlay = Adw.ToastOverlay()
+        self.toast_overlay.set_child(self.nav)
+        outer.set_content(self.toast_overlay)
+
+        self.player_bar = PlayerBar(self, self.library, self.player)
+        outer.add_bottom_bar(self.player_bar)
+
+        self._root_page = self._build_root_page()
+        self.nav.push(self._root_page)
+        return outer
+
+    def _build_root_page(self) -> Adw.NavigationPage:
+        toolbar = Adw.ToolbarView()
+
+        header = Adw.HeaderBar()
+        self.sidebar_button = Gtk.Button(icon_name="sidebar-hide-symbolic")
+        self.sidebar_button.add_css_class("flat")
+        self.sidebar_button.set_tooltip_text("Hide sidebar")
+        self.sidebar_button.connect("clicked", lambda _b: self._toggle_sidebar())
+        header.pack_start(self.sidebar_button)
+
+        self.root_search = GlobalSearch(self, self.library)
+        header.pack_end(self.root_search)
+        toolbar.add_top_bar(header)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(140)
+
+        # Views are built on first use. Constructing all six up front (600+
+        # album tiles, 9k song rows) delayed the first frame by several seconds.
+        self._view_factories = {
+            "albums": lambda: AlbumsView(self, self.library, self.player),
+            "biggrid": lambda: BigGridView(self, self.library, self.player),
+            "favourites": lambda: FavouritesView(self, self.library, self.player),
+            "compilations": lambda: AlbumsView(
+                self,
+                self.library,
+                self.player,
+                title="Compilations",
+                albums_source=self.library.db.compilation_albums,
+                summary=compilation_summary,
+            ),
+            "songs": lambda: SongsView(self, self.library, self.player),
+            "artists": lambda: ArtistsView(self, self.library, self.player),
+            "genres": lambda: GenresView(self, self.library, self.player),
+            "playlists": lambda: PlaylistsView(self, self.library, self.player),
+            "search": lambda: SearchView(self, self.library, self.player),
+        }
+        self.stack.add_named(self._build_welcome(), "welcome")
+        toolbar.set_content(self.stack)
+
+        page = Adw.NavigationPage(child=toolbar, title="Library", tag="root")
+        page.search_widget = self.root_search
+        self._update_sidebar_button()
+        return page
+
+    def _build_welcome(self) -> Adw.StatusPage:
+        page = Adw.StatusPage(
+            title="Welcome to Musika",
+            description="Point Musika at a folder of audio files and it will read the tags, "
+            "build your library and keep everything up to date.",
+            icon_name="audio-x-generic-symbolic",
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_halign(Gtk.Align.CENTER)
+        add = icon_text_button("Add Music Folder", "folder-new-symbolic", suggested=True)
+        add.add_css_class("pill")
+        add.connect("clicked", lambda _b: self.add_music_folder())
+        scan = icon_text_button("Rescan Library", "view-refresh-symbolic")
+        scan.add_css_class("pill")
+        scan.connect("clicked", lambda _b: self.rescan())
+        box.append(add)
+        box.append(scan)
+        page.set_child(box)
+        return page
+
+    # -------------------------------------------------------------------- views
+
+    def show_view(self, name: str) -> None:
+        if name not in ("albums", "biggrid", "favourites", "compilations", "songs",
+                        "artists", "genres", "playlists"):
+            return
+        self._current_view = name
+        row = self.nav_rows.get(name)
+        if row is not None and self.nav_list.get_selected_row() is not row:
+            self.nav_list.select_row(row)
+        self._pop_to_root()
+        if self.root_search.text():
+            self.root_search.clear()
+        if self.split.get_collapsed():
+            self.split.set_show_sidebar(False)
+        self._ensure_view(name)
+        self._reload_view(name)
+        self._update_visible_page()
+        if name == "playlists":
+            self._reload_view("playlists")
+
+    def _on_nav_selected(self, _list, row) -> None:
+        if row is None:
+            return
+        tag = getattr(row, "nav_tag", None)
+        if tag:
+            self.show_view(tag)
+
+    def _on_nav_activated(self, _list, row) -> None:
+        if getattr(row, "assistant", False):
+            self.open_assistant()
+
+    def open_assistant(self) -> None:
+        if self._assistant_page is not None and self.nav.get_visible_page() is self._assistant_page:
+            self._assistant_page.entry.grab_focus()
+            return
+        self._pop_to_root()
+        if self._assistant_page is None:
+            self._assistant_page = AssistantPage(self, self.library)
+        self.nav.push(self._assistant_page)
+
+    def open_providers(self) -> None:
+        from .views.providers import ProvidersDialog
+
+        dialog = ProvidersDialog(self, self.library)
+        dialog.present(self)
+        self._providers_dialog = dialog
+
+    def on_providers_saved(self, changed: int) -> None:
+        self.toast("Assistant settings updated" if changed else "No changes")
+        if self._assistant_page is not None:
+            self._assistant_page.refresh_models()
+
+    # ------------------------------------------------------- mini player / tray
+
+    def _on_close_to_tray(self, action: Gio.SimpleAction, value) -> None:
+        enabled = value.get_boolean()
+        action.set_state(value)
+        self.library.config.set("close_to_tray", enabled)
+
+    def set_tray(self, tray) -> None:
+        self._tray = tray
+
+    def toggle_mini_player(self) -> None:
+        if self._mini is not None:
+            self.show_main()
+        else:
+            self.open_mini_player()
+
+    def open_mini_player(self) -> None:
+        if self._mini is None:
+            self._mini = MiniPlayer(self, self.library, self.player)
+        self.hide()
+        self._mini.present()
+
+    def show_main(self) -> None:
+        mini = self._mini
+        self._mini = None
+        if mini is not None:
+            mini.destroy()
+        self.present()
+        app = self.get_application()
+        if app is not None:
+            app.withdraw_notification("musika-tray")
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        if self._assistant_page is not None:
+            self._assistant_page.assistant.cancel()
+        app = self.get_application()
+        if app is not None:
+            app.quit()
+
+    def _notify_tray(self) -> None:
+        app = self.get_application()
+        if app is None:
+            return
+        notification = Gio.Notification.new("Musika is still running")
+        notification.set_body("Playback continues. Use the tray icon to reopen or quit.")
+        notification.set_icon(Gio.ThemedIcon.new(APP_ICON))
+        app.send_notification("musika-tray", notification)
+
+    def _update_visible_page(self) -> None:
+        if self.root_search.text().strip():
+            self._ensure_view("search")
+            self.stack.set_visible_child_name("search")
+            return
+        if self._current_view == "albums" and self.library.db.stats()["tracks"] == 0:
+            self.stack.set_visible_child_name("welcome")
+            return
+        self._ensure_view(self._current_view)
+        self.stack.set_visible_child_name(self._current_view)
+
+    def invalidate_favourites(self) -> None:
+        self._stale_views.add("favourites")
+
+    def refresh_playlists(self) -> None:
+        self.playlists_view.reload()
+
+    def _on_library_changed(self, _library=None) -> None:
+        # Rebuilding every grid at once after a scan is a visible freeze, so
+        # only the visible view is refreshed; the rest reload when opened.
+        self._stale_views = {"albums", "biggrid", "favourites", "compilations",
+                             "songs", "artists", "genres", "playlists"}
+        self._reload_view(self._current_view)
+        if getattr(self, "search_view", None) is not None:
+            self.search_view.set_query(self.root_search.text())
+        self._update_stats()
+        self._update_visible_page()
+
+    def _ensure_view(self, name: str):
+        view = getattr(self, f"{name}_view", None)
+        if view is not None:
+            return view
+        factory = self._view_factories.get(name)
+        if factory is None:
+            return None
+        view = factory()
+        setattr(self, f"{name}_view", view)
+        self.stack.add_named(view, name)
+        self._stale_views.discard(name)
+        return view
+
+    def _reload_view(self, name: str) -> None:
+        view = getattr(self, f"{name}_view", None)
+        if view is not None and name in self._stale_views:
+            view.reload()
+            self._stale_views.discard(name)
+
+    def _update_stats(self) -> None:
+        stats = self.library.db.stats()
+        if not stats["tracks"]:
+            self.stats_label.set_text("No songs yet")
+        else:
+            self.stats_label.set_text(
+                f"{stats['tracks']:,} songs • {stats['albums']:,} albums • "
+                f"{format_total_duration(stats['duration'])}"
+            )
+
+    # ------------------------------------------------------------------- search
+
+    def show_search(self, query: str) -> None:
+        """Show the full results view for a query from anywhere in the app."""
+        self._pop_to_root()
+        self.root_search.set_text(query)
+        self._ensure_view("search")
+        self.search_view.set_query(query)
+        self.stack.set_visible_child_name("search")
+
+    def focus_search(self) -> None:
+        """Focus the search entry on whichever page is visible."""
+        page = self.nav.get_visible_page()
+        widget = getattr(page, "search_widget", None)
+        if widget is None:
+            widget = getattr(self._root_page, "search_widget", None)
+        if widget is not None:
+            widget.focus()
+
+    def _pop_to_root(self) -> None:
+        while self.nav.get_visible_page() is not self._root_page:
+            if not self.nav.pop():
+                break
+
+    # ---------------------------------------------------------------- playback
+
+    def play_tracks(self, tracks, index: int = 0) -> None:
+        if not tracks:
+            return
+        self.player.play_tracks(tracks, index)
+        self.player.play()
+
+    def play_online(self, url: str) -> None:
+        """Queue a YouTube video/playlist and start it. Safe to call from D-Bus."""
+        from . import stream as stream_module
+
+        url = (url or "").strip()
+        if not url:
+            self.toast("No link to play")
+            return
+        self.toast("Loading from YouTube…")
+
+        def work() -> None:
+            try:
+                tracks = stream_module.tracks_for(url, self.library.config)
+            except Exception as exc:
+                GLib.idle_add(self.toast, f"YouTube: {exc}")
+                return
+            GLib.idle_add(self._start_online, tracks)
+
+        threading.Thread(target=work, name="musika-play-online", daemon=True).start()
+
+    def _start_online(self, tracks) -> bool:
+        if tracks:
+            self.player.play_tracks(tracks, 0)
+            self.player.play()
+        return False
+
+    def play_shuffled(self, tracks) -> None:
+        if not tracks:
+            return
+        self.player.set_shuffle(True)
+        self.player_bar.shuffle_button.set_active(True)
+        self.player.play_tracks(tracks, random.randrange(len(tracks)))
+        self.player.play()
+
+    # -------------------------------------------------------------- navigation
+
+    def open_album(self, album_id: int, focus_track: int | None = None) -> None:
+        self._pop_to_root()
+        self.nav.push(
+            AlbumPage(self, self.library, self.player, album_id, focus_track_id=focus_track)
+        )
+
+    def open_track(self, track) -> None:
+        """Open the album containing a song and scroll to it."""
+        if track is not None and track.album_id:
+            self.open_album(track.album_id, focus_track=track.id)
+
+    def open_artist(self, artist_id: int) -> None:
+        self._pop_to_root()
+        self.nav.push(ArtistPage(self, self.library, self.player, artist_id))
+
+    def open_genre(self, genre: str) -> None:
+        self._pop_to_root()
+        self.nav.push(GenrePage(self, self.library, self.player, genre))
+
+    def open_playlist(self, playlist_id: int) -> None:
+        self._pop_to_root()
+        self.nav.push(PlaylistPage(self, self.library, self.player, playlist_id))
+
+    # ------------------------------------------------------------------ library
+
+    def add_music_folder(self) -> None:
+        dialog = Gtk.FileDialog(title="Choose a music folder")
+        dialog.select_folder(self, None, self._on_folder_chosen)
+
+    def _on_folder_chosen(self, dialog, result) -> None:
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return
+        if folder is None:
+            return
+        path = folder.get_path()
+        if not path:
+            return
+        if self.library.add_folder(path):
+            self.toast(f"Added {path}")
+            self.show_view("albums")
+        else:
+            self.toast("That folder is already part of your library")
+            self.rescan()
+
+    def rescan(self) -> None:
+        if not self.library.config.music_dirs:
+            self.toast("Add a music folder first")
+            self.add_music_folder()
+            return
+        if not self.library.start_scan(force=True):
+            self.toast("A scan is already running")
+
+    def auto_scan(self) -> None:
+        self._update_stats()
+        # Let the window paint before building a 600-tile grid, and start the
+        # scan only after the first view exists so the two do not compete.
+        GLib.timeout_add(120, self._show_initial_view)
+        GLib.timeout_add(1500, self._start_initial_scan)
+
+    def _show_initial_view(self) -> bool:
+        self._update_visible_page()
+        return False
+
+    def _start_initial_scan(self) -> bool:
+        self.library.scan_if_needed()
+        return False
+
+    # -------------------------------------------------------------------- scan
+
+    def _on_scan_started(self, _library=None) -> None:
+        self.scan_stack.set_visible_child_name("spinner")
+        self.scan_spinner.start()
+        self.stats_label.set_text("Scanning library…")
+
+    def _on_scan_progress(self, _library, done: int, total: int, _filename: str) -> None:
+        if total:
+            self.stats_label.set_text(f"Scanning {done:,} / {total:,} files…")
+
+    def _on_scan_finished(self, _library, updated: int, added: int, removed: int) -> None:
+        self.scan_spinner.stop()
+        self.scan_stack.set_visible_child_name("icon")
+        self._update_stats()
+        self._update_visible_page()
+        parts = [f"{added} new"]
+        refreshed = max(0, updated - added)
+        if refreshed:
+            parts.append(f"{refreshed} refreshed")
+        if removed:
+            parts.append(f"{removed} removed")
+        self.toast("Library updated — " + ", ".join(parts))
+
+    # ------------------------------------------------------------------ toasts
+
+    def toast(self, message: str) -> None:
+        toast = Adw.Toast.new(message)
+        toast.set_timeout(3)
+        self.toast_overlay.add_toast(toast)
+
+    def _show_about(self) -> None:
+        about = Adw.AboutDialog(
+            application_name=APP_NAME,
+            application_icon=APP_ICON,
+            version=APP_VERSION,
+            developer_name="Rob",
+            comments="A small local music library and player built with GTK 4 and GStreamer.",
+        )
+        about.present(self)
+
+    # ------------------------------------------------------------------- close
+
+    def _save_state(self) -> None:
+        config = self.library.config
+        config.set("window_width", self.get_width())
+        config.set("window_height", self.get_height())
+        config.set("window_maximized", self.is_maximized())
+        config.set("sidebar_visible", self.split.get_show_sidebar())
+
+    def _on_close(self, *_args) -> bool:
+        self._save_state()
+        if self._quitting:
+            return False
+        tray = self._tray
+        if os.environ.get("MUSIKA_DEBUG"):
+            print(
+                f"Musika: close requested tray={tray is not None} "
+                f"available={getattr(tray, 'available', False)} "
+                f"setting={self.library.config.get('close_to_tray', True)}",
+                flush=True,
+            )
+        if (
+            tray is not None
+            and tray.available
+            and bool(self.library.config.get("close_to_tray", True))
+        ):
+            self.hide()
+            self._notify_tray()
+            return True
+        if self._assistant_page is not None:
+            self._assistant_page.assistant.cancel()
+        return False

@@ -1,0 +1,124 @@
+canonical:
+  Jay-Z:
+  - Jay Z
+  - Jay-z
+  - S.Carter
+  Kid Cudi:
+  - KiD CuDi
+  - Kid Cudi  X Hiphopupdate
+  ScHoolboy Q:
+  - SchoolBoy Q
+  - Schoolboy Q
+  OutKast:
+  - Outkast
+  Beyoncé:
+  - Beyonce
+  The xx:
+  - The XX
+  Guns N' Roses:
+  - Guns N Roses
+  Bob Marley & The Wailers:
+  - Bob Marley & The Wailers;
+  - Bob Marley & the Wailers
+  - Bob Marley & the Wailers/The Wailers
+  Booker T & The MG's:
+  - Booker T  & The MG's
+  N.W.A:
+  - NWA
+  The Game:
+  - Game
+  K Koke:
+  - KaKoke
+  Minnie Riperton:
+  - Minnie Ripperton
+  Maximo Park:
+  - Maxïmo Park
+  Sergio Mendes & Brasil '77:
+  - Sergio Mendes and Brasil 77
+  - Sergio Mendes And Brasil '77
+  A$AP Rocky:
+  - ASAP Rocky
+  AC/DC:
+  - AC-DC
+  - ACDC
+  Destiny's Child:
+  - Destinys Child
+  Chaka Khan:
+  - Chaka Kahn
+  Patsy Cline:
+  - Pasty Cline
+  Eddie Rabbitt:
+  - Eddie Rabbit
+  Ben E. King:
+  - Ben E  King
+  Salt-N-Pepa:
+  - Salt N' Pepa
+  Wreckx-N-Effect:
+  - Wreck-N-Effect
+  The Notorious B.I.G.:
+  - Notorious BIG
+  - The Notorious B.I.G
+  2Pac:
+  - 2 Pac
+  - Tupac
+  GZA:
+  - Genius/Gza
+  Ghostface Killah:
+  - Ghostface Killah (Wu-Tang Clan)
+  Stevie Wonder:
+  - Little Stevie Wonder
+  - スティーヴィー・ワンダー
+  AB-Soul:
+  - Ab-Soul
+  All Forgotten:
+  - All forgotten
+  Dr. Dre:
+  - Dr Dre
+  Eazy-E:
+  - Eazy E
+  Eric B. & Rakim:
+  - Eric B & Rakim
+  J. Cole:
+  - J Cole
+  Nas:
+  - NaS
+  Open The Skies:
+  - Open the Skies
+  Tyler, The Creator:
+  - Tyler The Creator
+  You Me At Six:
+  - You Me at Six
+  Ed Sheeran:
+  - EdSheeran
+  Red Hot Chili Peppers:
+  - Red Hot Chilli Peppers
+uncertain:
+- names:
+  - DJ Deekline
+  - DJ Dee Kline
+  reason: 'Probably two different producers: Deekline is a breaks artist, Dee Kline made the 2000 UK garage
+    hit ''I Don''t Smoke''. Both appear once, on UK garage compilations. Do not merge without checking
+    the two files.'
+- names:
+  - Tupac
+  - 2Pac
+  - Makaveli
+  reason: Same person, three credit names (Tupac 161 rows, Makaveli 12 rows on 'The Don Killuminati',
+    2 Pac 1 row). Not merged here because picking one name rewrites 170+ files; decide the preferred billings
+    for the Makaveli album first.
+- names:
+  - Snoop Doggy Dogg
+  - Snoop Dogg
+  reason: Same person; 'Snoop Doggy Dogg' (18 rows, all 'Doggystyle') is the era-correct credit and no
+    'Snoop Dogg' rows exist in tags, so there is nothing to merge yet. Listed so the retag does not silently
+    rewrite Doggystyle.
+- names:
+  - Little Stevie Wonder
+  - Stevie Wonder
+  reason: Early-career Motown billing. Same artist, but the credit is historically accurate. Only exists
+    as a DB artist row with no tracks - deleting the row is probably the right fix.
+- names:
+  - S.Carter
+  - Jay-Z
+  reason: '''S.Carter'' (18 rows) is Jay-Z''s persona/album-title tag on ''The Re-Mix'', not a separate
+    act. Folding it into Jay-Z loses the mixtape distinction; left for you to decide.'

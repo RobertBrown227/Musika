@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Musika
+GenericName=Music Player
+Comment=Play and organise your local music library
+Exec=musika
+Icon=io.github.musika.Musika
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;audio;library;albums;artists;
+StartupNotify=true
+StartupWMClass=musika

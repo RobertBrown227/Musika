@@ -1,0 +1,873 @@
+"""SQLite storage for the music library."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Optional, Sequence
+
+from .config import data_dir
+from .models import Album, Artist, Playlist, Track
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS artists (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    image_path TEXT
+);
+
+CREATE TABLE IF NOT EXISTS albums (
+    id             INTEGER PRIMARY KEY,
+    title          TEXT NOT NULL COLLATE NOCASE,
+    artist_id      INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+    year           INTEGER,
+    art_path       TEXT,
+    is_compilation INTEGER NOT NULL DEFAULT 0,
+    release_type   TEXT,
+    rating         INTEGER NOT NULL DEFAULT 0,
+    favorite       INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (title, artist_id)
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+    id         INTEGER PRIMARY KEY,
+    path       TEXT NOT NULL UNIQUE,
+    title      TEXT NOT NULL COLLATE NOCASE,
+    artist_id  INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+    album_id   INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+    track_no   INTEGER,
+    disc_no    INTEGER,
+    genre      TEXT COLLATE NOCASE,
+    subgenre   TEXT COLLATE NOCASE,
+    rating     INTEGER NOT NULL DEFAULT 0,
+    favorite   INTEGER NOT NULL DEFAULT 0,
+    year       INTEGER,
+    duration   REAL,
+    bitrate    INTEGER,
+    samplerate INTEGER,
+    channels   INTEGER,
+    size       INTEGER,
+    mtime      REAL,
+    added_at   REAL NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_title   ON tracks(title);
+CREATE INDEX IF NOT EXISTS idx_tracks_genre  ON tracks(genre);
+
+CREATE TABLE IF NOT EXISTS playlists (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, track_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id, position);
+"""
+
+TRACK_COLUMNS = """
+    t.id, t.path, t.title, t.artist_id, t.album_id, t.track_no, t.disc_no,
+    t.genre, t.subgenre, t.rating, t.favorite, t.year, t.duration, t.bitrate,
+    t.samplerate, t.channels,
+    t.size, t.mtime, t.added_at,
+    al.title    AS album,
+    al.art_path AS art_path,
+    ar.name     AS artist
+"""
+TRACK_JOINS = """
+    FROM tracks t
+    LEFT JOIN albums  al ON al.id = t.album_id
+    LEFT JOIN artists ar ON ar.id = t.artist_id
+"""
+
+ORDER_CLAUSES = {
+    "title": "t.title COLLATE NOCASE, ar.name COLLATE NOCASE",
+    "album": "al.title COLLATE NOCASE, t.disc_no, t.track_no, t.title COLLATE NOCASE",
+    "artist": "ar.name COLLATE NOCASE, al.title COLLATE NOCASE, t.disc_no, t.track_no",
+    "added": "t.added_at DESC, t.title COLLATE NOCASE",
+    "duration": "t.duration DESC, t.title COLLATE NOCASE",
+    "year": "t.year, al.title COLLATE NOCASE, t.disc_no, t.track_no",
+}
+
+
+class Database:
+    """Thread-safe wrapper around the library database."""
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = str(path or (data_dir() / "library.db"))
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.executescript(SCHEMA)
+        self._migrate()
+        self._conn.commit()
+        self._artist_ids: dict[str, int] = {}
+        self._album_ids: dict[tuple[str, Optional[int]], int] = {}
+        self._load_caches()
+
+    # ------------------------------------------------------------------ setup
+
+    # Columns added after the first release. Databases created before they
+    # existed are upgraded in place rather than rescanned.
+    MIGRATIONS = {
+        "artists": {"image_path": "TEXT"},
+        "albums": {
+            "is_compilation": "INTEGER NOT NULL DEFAULT 0",
+            "release_type": "TEXT",
+            "rating": "INTEGER NOT NULL DEFAULT 0",
+            "favorite": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "tracks": {
+            "subgenre": "TEXT COLLATE NOCASE",
+            "rating": "INTEGER NOT NULL DEFAULT 0",
+            "favorite": "INTEGER NOT NULL DEFAULT 0",
+        },
+    }
+
+    def _migrate(self) -> None:
+        for table, columns in self.MIGRATIONS.items():
+            existing = {
+                row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")
+            }
+            for name, decl in columns.items():
+                if name not in existing:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_albums_compilation ON albums(is_compilation)"
+        )
+
+    def _load_caches(self) -> None:
+        with self._lock:
+            for row in self._conn.execute("SELECT id, name FROM artists"):
+                self._artist_ids[row["name"].casefold()] = row["id"]
+            for row in self._conn.execute("SELECT id, title, artist_id FROM albums"):
+                key = (row["title"].casefold(), row["artist_id"])
+                self._album_ids[key] = row["id"]
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def writer(self) -> "Database":
+        """A second connection for the scanner.
+
+        WAL lets this connection write while the UI connection keeps reading,
+        so a scan no longer blocks the interface.
+        """
+        return Database(self.path)
+
+    # ----------------------------------------------------------------- artists
+
+    def _get_or_create_artist(self, name: str) -> int:
+        name = (name or "").strip() or "Unknown Artist"
+        key = name.casefold()
+        cached = self._artist_ids.get(key)
+        if cached:
+            return cached
+        cur = self._conn.execute(
+            "INSERT INTO artists(name) VALUES(?) ON CONFLICT(name) DO NOTHING",
+            (name,),
+        )
+        if cur.rowcount:
+            artist_id = int(cur.lastrowid)
+        else:
+            row = self._conn.execute(
+                "SELECT id FROM artists WHERE name = ? COLLATE NOCASE", (name,)
+            ).fetchone()
+            artist_id = int(row["id"])
+        self._artist_ids[key] = artist_id
+        return artist_id
+
+    def _get_or_create_album(self, title: str, artist_id: Optional[int], year: Optional[int]) -> int:
+        title = (title or "").strip() or "Unknown Album"
+        key = (title.casefold(), artist_id)
+        cached = self._album_ids.get(key)
+        if cached:
+            if year:
+                self._conn.execute(
+                    "UPDATE albums SET year = COALESCE(year, ?) WHERE id = ?", (year, cached)
+                )
+            return cached
+        cur = self._conn.execute(
+            "INSERT INTO albums(title, artist_id, year) VALUES(?, ?, ?)"
+            " ON CONFLICT(title, artist_id) DO NOTHING",
+            (title, artist_id, year),
+        )
+        if cur.rowcount:
+            album_id = int(cur.lastrowid)
+        else:
+            row = self._conn.execute(
+                "SELECT id FROM albums WHERE title = ? COLLATE NOCASE AND artist_id IS ?",
+                (title, artist_id),
+            ).fetchone()
+            album_id = int(row["id"])
+        self._album_ids[key] = album_id
+        return album_id
+
+    def _set_album_art(self, album_id: int, art_path: str) -> None:
+        self._conn.execute(
+            "UPDATE albums SET art_path = ? WHERE id = ? AND (art_path IS NULL OR art_path <> ?)",
+            (art_path, album_id, art_path),
+        )
+
+    def set_artist_image(self, artist_id: int, image_path: str | None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE artists SET image_path = ? WHERE id = ?", (image_path, artist_id)
+            )
+            self._conn.commit()
+
+    def set_track_rating(self, track_id: int, rating: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE tracks SET rating = ? WHERE id = ?",
+                (max(0, min(5, int(rating))), track_id),
+            )
+            self._conn.commit()
+
+    def set_track_favorite(self, track_id: int, favorite: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE tracks SET favorite = ? WHERE id = ?", (int(bool(favorite)), track_id)
+            )
+            self._conn.commit()
+
+    def set_album_rating(self, album_id: int, rating: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE albums SET rating = ? WHERE id = ?",
+                (max(0, min(5, int(rating))), album_id),
+            )
+            self._conn.commit()
+
+    def set_album_favorite(self, album_id: int, favorite: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE albums SET favorite = ? WHERE id = ?",
+                (int(bool(favorite)), album_id),
+            )
+            self._conn.commit()
+
+    def favorite_tracks(self) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.favorite = 1"
+                " ORDER BY ar.name COLLATE NOCASE, t.title COLLATE NOCASE"
+            )
+            return [self._track(r) for r in rows]
+
+    def favorite_albums(self) -> list[Album]:
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            JOIN tracks t ON t.album_id = al.id
+            WHERE al.favorite = 1
+            GROUP BY al.id
+            ORDER BY al.title COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql)]
+
+    def rated_albums(self) -> list[Album]:
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            JOIN tracks t ON t.album_id = al.id
+            WHERE al.rating > 0
+            GROUP BY al.id
+            ORDER BY al.rating DESC, al.title COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql)]
+
+    def rated_tracks(self) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.rating > 0"
+                " ORDER BY t.rating DESC, ar.name COLLATE NOCASE, t.title COLLATE NOCASE"
+            )
+            return [self._track(r) for r in rows]
+
+    def recompute_compilations(self) -> int:
+        """Flag albums that are compilations.
+
+        An album counts as a compilation when its album artist is Various
+        Artists, or when its tracks credit more than one artist. Called after a
+        scan so retagged files are reflected without a full rescan.
+        """
+        with self._lock:
+            self._conn.execute("UPDATE albums SET is_compilation = 0")
+            cur = self._conn.execute(
+                """
+                UPDATE albums SET is_compilation = 1
+                WHERE artist_id IN (
+                    SELECT id FROM artists WHERE name = 'Various Artists' COLLATE NOCASE
+                )
+                """
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    # ------------------------------------------------------------------ writing
+
+    def existing_tracks(self) -> dict[str, tuple[float, int]]:
+        """Map of track path -> (mtime, size), used to skip unchanged files."""
+        with self._lock:
+            rows = self._conn.execute("SELECT path, mtime, size FROM tracks")
+            return {r["path"]: (r["mtime"] or 0.0, r["size"] or 0) for r in rows}
+
+    def upsert_track(self, rec: dict) -> None:
+        """Insert or update a single scanned track record."""
+        self.upsert_tracks([rec])
+
+    def upsert_tracks(self, records: Sequence[dict]) -> int:
+        """Insert or update many records in one transaction.
+
+        The scanner writes in batches. One commit per batch stops SQLite
+        checkpointing the WAL after every file, which is what made the UI
+        stutter while a scan was running.
+        """
+        if not records:
+            return 0
+        with self._lock:
+            now = time.time()
+            for rec in records:
+                self._upsert_locked(rec, now)
+            self._conn.commit()
+            return len(records)
+
+    def _upsert_locked(self, rec: dict, now: float) -> None:
+        artist_id = self._get_or_create_artist(rec.get("artist") or "Unknown Artist")
+        album_artist = rec.get("albumartist") or rec.get("artist") or "Unknown Artist"
+        album_artist_id = self._get_or_create_artist(album_artist)
+        album_id = self._get_or_create_album(
+            rec.get("album") or "Unknown Album", album_artist_id, rec.get("year")
+        )
+        if rec.get("art_path"):
+            self._set_album_art(album_id, rec["art_path"])
+
+        existing = self._conn.execute(
+            "SELECT id FROM tracks WHERE path = ?", (rec["path"],)
+        ).fetchone()
+        values = (
+            rec.get("title") or Path(rec["path"]).stem,
+            artist_id,
+            album_id,
+            rec.get("track_no"),
+            rec.get("disc_no"),
+            rec.get("genre"),
+            rec.get("subgenre"),
+            rec.get("year"),
+            rec.get("duration"),
+            rec.get("bitrate"),
+            rec.get("samplerate"),
+            rec.get("channels"),
+            rec.get("size"),
+            rec.get("mtime"),
+        )
+        if existing:
+            self._conn.execute(
+                """UPDATE tracks SET
+                       title=?, artist_id=?, album_id=?, track_no=?, disc_no=?,
+                       genre=?, subgenre=?, year=?, duration=?, bitrate=?, samplerate=?,
+                       channels=?, size=?, mtime=?
+                   WHERE id = ?""",
+                values + (existing["id"],),
+            )
+        else:
+            self._conn.execute(
+                """INSERT INTO tracks
+                       (title, artist_id, album_id, track_no, disc_no, genre, subgenre, year,
+                        duration, bitrate, samplerate, channels, size, mtime,
+                        path, added_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                values + (rec["path"], now),
+            )
+
+    def remove_missing_tracks(self, seen_paths: Sequence[str]) -> int:
+        """Drop rows for files that no longer exist on disk."""
+        with self._lock:
+            self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen(path TEXT PRIMARY KEY)")
+            self._conn.execute("DELETE FROM scan_seen")
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO scan_seen(path) VALUES(?)",
+                ((p,) for p in seen_paths),
+            )
+            cur = self._conn.execute(
+                "DELETE FROM tracks WHERE path NOT IN (SELECT path FROM scan_seen)"
+            )
+            removed = cur.rowcount
+            self._conn.execute(
+                "DELETE FROM albums WHERE id NOT IN"
+                " (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)"
+            )
+            self._conn.execute(
+                "DELETE FROM artists WHERE id NOT IN"
+                " (SELECT artist_id FROM tracks WHERE artist_id IS NOT NULL)"
+                " AND id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)"
+            )
+            self._conn.commit()
+            # Album/artist ids may have been recycled by SQLite; rebuild caches lazily.
+            self._artist_ids.clear()
+            self._album_ids.clear()
+            self._load_caches()
+            return removed
+
+    # ------------------------------------------------------------------- reads
+
+    @staticmethod
+    def _track(row: sqlite3.Row) -> Track:
+        return Track(**{key: row[key] for key in row.keys()})
+
+    @staticmethod
+    def _album(row: sqlite3.Row) -> Album:
+        return Album(
+            id=row["id"],
+            title=row["title"],
+            artist=row["artist"],
+            artist_id=row["artist_id"],
+            year=row["year"],
+            art_path=row["art_path"],
+            track_count=row["track_count"],
+            duration=row["duration"] or 0.0,
+            is_compilation=bool(row["is_compilation"]) if "is_compilation" in row.keys() else False,
+            release_type=row["release_type"] if "release_type" in row.keys() else None,
+            rating=int(row["rating"] or 0) if "rating" in row.keys() else 0,
+            favorite=bool(row["favorite"]) if "favorite" in row.keys() else False,
+        )
+
+    def tracks(self, order: str = "title", limit: int | None = None) -> list[Track]:
+        clause = ORDER_CLAUSES.get(order, ORDER_CLAUSES["title"])
+        sql = f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} ORDER BY {clause}"
+        params: tuple = ()
+        if limit:
+            sql += " LIMIT ?"
+            params = (limit,)
+        with self._lock:
+            return [self._track(r) for r in self._conn.execute(sql, params)]
+
+    def track(self, track_id: int) -> Optional[Track]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.id = ?", (track_id,)
+            ).fetchone()
+        return self._track(row) if row else None
+
+    def track_by_path(self, path: str) -> Optional[Track]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.path = ?", (path,)
+            ).fetchone()
+        return self._track(row) if row else None
+
+    def tracks_by_ids(self, ids: Sequence[int]) -> list[Track]:
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.id IN ({placeholders})", tuple(ids)
+            )
+        by_id = {row["id"]: self._track(row) for row in rows}
+        return [by_id[i] for i in ids if i in by_id]
+
+    def albums(self) -> list[Album]:
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            GROUP BY al.id
+            HAVING track_count > 0
+            ORDER BY al.title COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql)]
+
+    def compilation_albums(self) -> list[Album]:
+        """Albums flagged as compilations, newest first."""
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            WHERE al.is_compilation = 1
+            GROUP BY al.id
+            HAVING track_count > 0
+            ORDER BY al.year DESC, al.title COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql)]
+
+    def album(self, album_id: int) -> Optional[Album]:
+        sql = """            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            WHERE al.id = ?
+            GROUP BY al.id
+        """
+        with self._lock:
+            row = self._conn.execute(sql, (album_id,)).fetchone()
+        return self._album(row) if row else None
+
+    def album_tracks(self, album_id: int) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.album_id = ?"
+                " ORDER BY t.disc_no, t.track_no, t.title COLLATE NOCASE",
+                (album_id,),
+            )
+            return [self._track(r) for r in rows]
+
+    def artists(self) -> list[Artist]:
+        sql = """
+            SELECT ar.id, ar.name, ar.image_path,
+                   COUNT(DISTINCT CASE WHEN al.is_compilation = 1 THEN NULL
+                                       ELSE t.album_id END) AS album_count,
+                   COUNT(t.id) AS track_count
+            FROM artists ar
+            LEFT JOIN tracks t ON t.artist_id = ar.id
+            LEFT JOIN albums al ON al.id = t.album_id
+            GROUP BY ar.id
+            HAVING track_count > 0
+            ORDER BY ar.name COLLATE NOCASE
+        """
+        with self._lock:
+            return [
+                Artist(
+                    id=r["id"],
+                    name=r["name"],
+                    image_path=r["image_path"],
+                    album_count=r["album_count"],
+                    track_count=r["track_count"],
+                )
+                for r in self._conn.execute(sql)
+            ]
+
+    def artist(self, artist_id: int) -> Optional[Artist]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT ar.id, ar.name, ar.image_path,
+                       COUNT(DISTINCT t.album_id) AS album_count,
+                       COUNT(t.id) AS track_count
+                FROM artists ar
+                LEFT JOIN tracks t ON t.artist_id = ar.id
+                WHERE ar.id = ?
+                GROUP BY ar.id
+                """,
+                (artist_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return Artist(
+            id=row["id"],
+            name=row["name"],
+            image_path=row["image_path"],
+            album_count=row["album_count"],
+            track_count=row["track_count"],
+        )
+
+    def artist_albums(self, artist_id: int) -> list[Album]:
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            WHERE al.is_compilation = 0
+              AND (al.artist_id = ? OR al.id IN (
+                SELECT DISTINCT album_id FROM tracks WHERE artist_id = ?
+            ))
+            GROUP BY al.id
+            HAVING track_count > 0
+            ORDER BY al.year, al.title COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql, (artist_id, artist_id))]
+
+    def artist_tracks(self, artist_id: int) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.artist_id = ?"
+                " ORDER BY al.title COLLATE NOCASE, t.disc_no, t.track_no, t.title",
+                (artist_id,),
+            )
+            return [self._track(r) for r in rows]
+
+    def genres(self) -> list[tuple[str, int]]:
+        sql = """
+            SELECT genre, COUNT(*) AS track_count
+            FROM tracks
+            WHERE genre IS NOT NULL AND TRIM(genre) <> ''
+            GROUP BY genre COLLATE NOCASE
+            ORDER BY genre COLLATE NOCASE
+        """
+        with self._lock:
+            return [(r["genre"], r["track_count"]) for r in self._conn.execute(sql)]
+
+    def genre_tracks(self, genre: str) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} WHERE t.genre = ? COLLATE NOCASE"
+                " ORDER BY ar.name COLLATE NOCASE, al.title COLLATE NOCASE, t.disc_no, t.track_no",
+                (genre,),
+            )
+            return [self._track(r) for r in rows]
+
+    def search_tracks(self, query: str, limit: int = 300) -> list[Track]:
+        like = f"%{query.strip()}%"
+        sql = (
+            f"SELECT {TRACK_COLUMNS} {TRACK_JOINS} "
+            "WHERE t.title LIKE ? OR ar.name LIKE ? OR al.title LIKE ? OR t.genre LIKE ? "
+            "ORDER BY t.title COLLATE NOCASE LIMIT ?"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, (like, like, like, like, limit))
+            return [self._track(r) for r in rows]
+
+    def search_albums(self, query: str, limit: int = 24) -> list[Album]:
+        like = f"%{query.strip()}%"
+        sql = """
+            SELECT al.id, al.title, al.artist_id, al.year, al.art_path,
+                   al.is_compilation, al.release_type, al.rating, al.favorite,
+                   ar.name AS artist,
+                   COUNT(t.id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM albums al
+            LEFT JOIN artists ar ON ar.id = al.artist_id
+            LEFT JOIN tracks  t  ON t.album_id = al.id
+            WHERE al.title LIKE ? OR ar.name LIKE ?
+            GROUP BY al.id
+            HAVING track_count > 0
+            ORDER BY al.title COLLATE NOCASE
+            LIMIT ?
+        """
+        with self._lock:
+            return [self._album(r) for r in self._conn.execute(sql, (like, like, limit))]
+
+    def search_artists(self, query: str, limit: int = 12) -> list[Artist]:
+        like = f"%{query.strip()}%"
+        sql = """
+            SELECT ar.id, ar.name, ar.image_path,
+                   COUNT(DISTINCT t.album_id) AS album_count,
+                   COUNT(t.id) AS track_count
+            FROM artists ar
+            LEFT JOIN tracks t ON t.artist_id = ar.id
+            WHERE ar.name LIKE ?
+            GROUP BY ar.id
+            HAVING track_count > 0
+            ORDER BY ar.name COLLATE NOCASE
+            LIMIT ?
+        """
+        with self._lock:
+            return [
+                Artist(
+                    id=r["id"],
+                    name=r["name"],
+                    image_path=r["image_path"],
+                    album_count=r["album_count"],
+                    track_count=r["track_count"],
+                )
+                for r in self._conn.execute(sql, (like, limit))
+            ]
+
+    def search_genres(self, query: str, limit: int = 6) -> list[tuple[str, int]]:
+        like = f"%{query.strip()}%"
+        sql = """
+            SELECT genre, COUNT(*) AS track_count
+            FROM tracks
+            WHERE genre IS NOT NULL AND TRIM(genre) <> '' AND genre LIKE ?
+            GROUP BY genre COLLATE NOCASE
+            ORDER BY track_count DESC, genre COLLATE NOCASE
+            LIMIT ?
+        """
+        with self._lock:
+            return [(r["genre"], r["track_count"]) for r in self._conn.execute(sql, (like, limit))]
+
+    def search_playlists(self, query: str, limit: int = 6) -> list[Playlist]:
+        like = f"%{query.strip()}%"
+        sql = """
+            SELECT p.id, p.name, p.created_at,
+                   COUNT(pt.track_id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM playlists p
+            LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+            LEFT JOIN tracks t ON t.id = pt.track_id
+            WHERE p.name LIKE ?
+            GROUP BY p.id
+            ORDER BY p.name COLLATE NOCASE
+            LIMIT ?
+        """
+        with self._lock:
+            return [self._playlist(r) for r in self._conn.execute(sql, (like, limit))]
+
+    def stats(self) -> dict:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS tracks, COALESCE(SUM(duration), 0) AS duration,"
+                " COALESCE(SUM(size), 0) AS size FROM tracks"
+            ).fetchone()
+            albums = self._conn.execute("SELECT COUNT(*) AS n FROM albums").fetchone()["n"]
+            artists = self._conn.execute("SELECT COUNT(*) AS n FROM artists").fetchone()["n"]
+        return {
+            "tracks": row["tracks"],
+            "duration": row["duration"],
+            "size": row["size"],
+            "albums": albums,
+            "artists": artists,
+        }
+
+    # --------------------------------------------------------------- playlists
+
+    @staticmethod
+    def _playlist(row: sqlite3.Row) -> Playlist:
+        return Playlist(
+            id=row["id"],
+            name=row["name"],
+            created_at=row["created_at"],
+            track_count=row["track_count"] if "track_count" in row.keys() else 0,
+            duration=row["duration"] if "duration" in row.keys() else 0.0,
+        )
+
+    def playlists(self) -> list[Playlist]:
+        sql = """
+            SELECT p.id, p.name, p.created_at,
+                   COUNT(pt.track_id) AS track_count,
+                   COALESCE(SUM(t.duration), 0) AS duration
+            FROM playlists p
+            LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+            LEFT JOIN tracks t ON t.id = pt.track_id
+            GROUP BY p.id
+            ORDER BY p.name COLLATE NOCASE
+        """
+        with self._lock:
+            return [self._playlist(r) for r in self._conn.execute(sql)]
+
+    def playlist(self, playlist_id: int) -> Optional[Playlist]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT p.id, p.name, p.created_at,
+                       COUNT(pt.track_id) AS track_count,
+                       COALESCE(SUM(t.duration), 0) AS duration
+                FROM playlists p
+                LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+                LEFT JOIN tracks t ON t.id = pt.track_id
+                WHERE p.id = ?
+                GROUP BY p.id
+                """,
+                (playlist_id,),
+            ).fetchone()
+        return self._playlist(row) if row else None
+
+    def create_playlist(self, name: str) -> int:
+        name = name.strip() or "New Playlist"
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO playlists(name, created_at) VALUES(?, ?)", (name, time.time())
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def rename_playlist(self, playlist_id: int, name: str) -> None:
+        name = name.strip() or "New Playlist"
+        with self._lock:
+            self._conn.execute("UPDATE playlists SET name = ? WHERE id = ?", (name, playlist_id))
+            self._conn.commit()
+
+    def delete_playlist(self, playlist_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+            self._conn.commit()
+
+    def playlist_tracks(self, playlist_id: int) -> list[Track]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT {TRACK_COLUMNS}
+                    FROM playlist_tracks pt
+                    JOIN tracks t ON t.id = pt.track_id
+                    LEFT JOIN albums al ON al.id = t.album_id
+                    LEFT JOIN artists ar ON ar.id = t.artist_id
+                    WHERE pt.playlist_id = ?
+                    ORDER BY pt.position""",
+                (playlist_id,),
+            )
+            return [self._track(r) for r in rows]
+
+    def playlist_track_ids(self, playlist_id: int) -> list[int]:
+        with self._lock:
+            return [
+                r["track_id"]
+                for r in self._conn.execute(
+                    "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position",
+                    (playlist_id,),
+                )
+            ]
+
+    def add_to_playlist(self, playlist_id: int, track_id: int) -> bool:
+        with self._lock:
+            exists = self._conn.execute(
+                "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
+                (playlist_id, track_id),
+            ).fetchone()
+            if exists:
+                return False
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(position), -1) AS pos FROM playlist_tracks WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()
+            self._conn.execute(
+                "INSERT INTO playlist_tracks(playlist_id, track_id, position) VALUES(?, ?, ?)",
+                (playlist_id, track_id, row["pos"] + 1),
+            )
+            self._conn.commit()
+            return True
+
+    def remove_from_playlist(self, playlist_id: int, track_id: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
+                (playlist_id, track_id),
+            )
+            self._conn.commit()

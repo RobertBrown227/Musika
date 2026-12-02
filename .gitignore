@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+demo-library/
+.screenshots/
+
+# Library audit reports generated from the user's own collection
+tools/library/*-audit.csv

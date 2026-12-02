@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "musika": {
+        "type": "local",
+        "command": ["/home/rob/Desktop/Musika/musika-mcp"],
+        "protocol": "legacy",
+        "codemode": true
+      }
+    }
+  }
+}

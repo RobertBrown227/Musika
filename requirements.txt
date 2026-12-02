@@ -1,0 +1,4 @@
+# Usually provided by the distribution (python3-gi, python3-mutagen).
+# Listed here for pip/virtualenv installs.
+PyGObject>=3.42
+mutagen>=1.45

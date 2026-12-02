@@ -1,0 +1,116 @@
+"""Database and playlist behaviour tests (no display or GStreamer needed)."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from musika.db import Database
+
+
+def make_record(path: str, **overrides) -> dict:
+    record = {
+        "path": path,
+        "title": Path(path).stem,
+        "artist": "Aurora Fields",
+        "albumartist": "Aurora Fields",
+        "album": "Northern Lights",
+        "track_no": 1,
+        "disc_no": 1,
+        "genre": "Electronic",
+        "year": 2021,
+        "duration": 180.0,
+        "bitrate": 320000,
+        "samplerate": 44100,
+        "channels": 2,
+        "size": 1000,
+        "mtime": 10.0,
+        "art_path": None,
+    }
+    record.update(overrides)
+    return record
+
+
+class DatabaseTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_track(make_record("/music/01 First Light.mp3", title="First Light"))
+        self.db.upsert_track(
+            make_record("/music/02 Polaris.mp3", title="Polaris", track_no=2, duration=200.0)
+        )
+        self.db.upsert_track(
+            make_record(
+                "/music/03 Drift.mp3",
+                title="Drift",
+                album="Static Bloom",
+                genre="Ambient",
+                year=2023,
+                duration=240.0,
+                artist="Vela",
+                albumartist="Vela",
+            )
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_stats_and_album_rollup(self):
+        stats = self.db.stats()
+        self.assertEqual(stats["tracks"], 3)
+        self.assertEqual(stats["albums"], 2)
+        self.assertEqual(stats["artists"], 2)
+
+        albums = {album.title: album for album in self.db.albums()}
+        self.assertEqual(albums["Northern Lights"].track_count, 2)
+        self.assertAlmostEqual(albums["Northern Lights"].duration, 380.0)
+        self.assertEqual(albums["Northern Lights"].artist, "Aurora Fields")
+
+    def test_album_track_order(self):
+        album = next(a for a in self.db.albums() if a.title == "Northern Lights")
+        titles = [track.title for track in self.db.album_tracks(album.id)]
+        self.assertEqual(titles, ["First Light", "Polaris"])
+
+    def test_search_matches_album_artist_and_genre(self):
+        self.assertEqual(
+            [t.title for t in self.db.search_tracks("aurora")], ["First Light", "Polaris"]
+        )
+        self.assertEqual([t.title for t in self.db.search_tracks("ambient")], ["Drift"])
+        self.assertEqual([a.title for a in self.db.search_albums("bloom")], ["Static Bloom"])
+
+    def test_upsert_updates_in_place(self):
+        self.db.upsert_track(
+            make_record("/music/01 First Light.mp3", title="First Light", duration=181.0)
+        )
+        album = next(a for a in self.db.albums() if a.title == "Northern Lights")
+        self.assertEqual(album.track_count, 2)
+        track = self.db.album_tracks(album.id)[0]
+        self.assertAlmostEqual(track.duration, 181.0)
+
+    def test_remove_missing_tracks(self):
+        removed = self.db.remove_missing_tracks(["/music/01 First Light.mp3"])
+        self.assertEqual(removed, 2)
+        self.assertEqual(self.db.stats()["tracks"], 1)
+
+    def test_playlists(self):
+        playlist_id = self.db.create_playlist("Driving")
+        track = self.db.tracks("title")[0]
+        self.assertTrue(self.db.add_to_playlist(playlist_id, track.id))
+        self.assertFalse(self.db.add_to_playlist(playlist_id, track.id))
+        self.assertEqual(self.db.playlist(playlist_id).track_count, 1)
+        self.assertEqual([t.id for t in self.db.playlist_tracks(playlist_id)], [track.id])
+
+        self.db.rename_playlist(playlist_id, "Evening")
+        self.assertEqual(self.db.playlist(playlist_id).name, "Evening")
+
+        self.db.remove_from_playlist(playlist_id, track.id)
+        self.assertEqual(self.db.playlist_tracks(playlist_id), [])
+
+        self.db.delete_playlist(playlist_id)
+        self.assertEqual(self.db.playlists(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
