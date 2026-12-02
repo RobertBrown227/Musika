@@ -93,12 +93,66 @@ def labels(model: Gio.MenuModel) -> list[str]:
             index, Gio.MENU_ATTRIBUTE_LABEL, None
         )
         if value is not None:
-            found.append(value.get_string())
+            text = value.get_string()
+            if text is not None:
+                found.append(text)
         for link in (Gio.MENU_LINK_SECTION, Gio.MENU_LINK_SUBMENU):
             child = model.get_item_link(index, link)
             if child is not None:
                 found.extend(labels(child))
     return found
+
+
+def submenu_labeled(model: Gio.MenuModel, label: str):
+    for index in range(model.get_n_items()):
+        value = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_LABEL, None
+        )
+        if value is not None and value.get_string() == label:
+            child = model.get_item_link(index, Gio.MENU_LINK_SUBMENU)
+            if child is not None:
+                return child
+        section = model.get_item_link(index, Gio.MENU_LINK_SECTION)
+        if section is not None:
+            found = submenu_labeled(section, label)
+            if found is not None:
+                return found
+        child = model.get_item_link(index, Gio.MENU_LINK_SUBMENU)
+        if child is not None:
+            found = submenu_labeled(child, label)
+            if found is not None:
+                return found
+    return None
+
+
+def submenu_entries(model: Gio.MenuModel) -> list[tuple[str | None, str | None, object]]:
+    """(label, action, target) for each item of a menu model."""
+    entries = []
+    for index in range(model.get_n_items()):
+        label = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_LABEL, None
+        )
+        action = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_ACTION, None
+        )
+        target = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_TARGET, GLib.VariantType.new("i")
+        )
+        entries.append(
+            (
+                label.get_string() if label is not None else None,
+                action.get_string() if action is not None else None,
+                target.get_int32() if target is not None else None,
+            )
+        )
+    return entries
+
+
+PLAYLIST_LABELS = {
+    "track": "Add to playlist",
+    "album": "Add album to playlist",
+    "artist": "Add all to playlist",
+}
 
 
 def make_track(**overrides) -> Track:
@@ -138,11 +192,36 @@ class FindQueryTests(unittest.TestCase):
         self.assertEqual(covers, "The Band Paper Boats covers")
         self.assertEqual(live, "The Band Paper Boats live")
 
+    def test_track_without_album_uses_title_for_empty_album(self):
+        covers, _live = menus.find_queries_track(make_track(album=""))
+        self.assertEqual(covers, "The Band Paper Boats covers")
+
+    def test_track_falls_back_to_unknown_artist(self):
+        covers, live = menus.find_queries_track(make_track(artist=None))
+        self.assertEqual(covers, "Unknown Artist Night Swim covers")
+        self.assertEqual(live, "Unknown Artist Night Swim live")
+
+    def test_track_without_album_or_artist(self):
+        covers, live = menus.find_queries_track(
+            make_track(artist=None, artist_id=None, album=None, album_id=None)
+        )
+        self.assertEqual(covers, "Unknown Artist Paper Boats covers")
+        self.assertEqual(live, "Unknown Artist Paper Boats live")
+
     def test_compilation_album_uses_various_artists(self):
         album = make_album(title="Mixed Bag", artist="Someone", is_compilation=True)
         covers, live = menus.find_queries_album(album)
         self.assertEqual(covers, "Various Artists Mixed Bag covers")
         self.assertEqual(live, "Various Artists Mixed Bag live")
+
+    def test_non_compilation_album_uses_album_artist(self):
+        covers, live = menus.find_queries_album(make_album())
+        self.assertEqual(covers, "The Band Night Swim covers")
+        self.assertEqual(live, "The Band Night Swim live")
+
+    def test_album_without_artist_falls_back(self):
+        covers, _live = menus.find_queries_album(make_album(artist=None))
+        self.assertEqual(covers, "Unknown Artist Night Swim covers")
 
     def test_artist_uses_name(self):
         covers, live = menus.find_queries_artist(make_artist())
@@ -178,6 +257,30 @@ class PlaylistSubmenuTests(unittest.TestCase):
             0, Gio.MENU_ATTRIBUTE_ACTION, None
         )
         self.assertEqual(action.get_string(), "ctx.add-playlist")
+
+    def test_targets_are_integer_variants_in_order(self):
+        playlists = [
+            SimpleNamespace(id=4, name="Evening", smart=False),
+            SimpleNamespace(id=5, name="Smart Mix", smart=True),
+            SimpleNamespace(id=7, name="Road Trip", smart=False),
+        ]
+        submenu = menus.add_to_playlist_submenu(playlists)
+        self.assertEqual(
+            submenu_entries(submenu),
+            [
+                ("Evening", "ctx.add-playlist", 4),
+                ("Road Trip", "ctx.add-playlist", 7),
+            ],
+        )
+        for index in range(submenu.get_n_items()):
+            target = submenu.get_item_attribute_value(
+                index, Gio.MENU_ATTRIBUTE_TARGET, GLib.VariantType.new("i")
+            )
+            self.assertIsNotNone(target)
+            self.assertEqual(target.get_type_string(), "i")
+
+    def test_no_playlists_returns_none(self):
+        self.assertIsNone(menus.add_to_playlist_submenu([]))
 
 
 class MenuContentsTests(unittest.TestCase):
@@ -337,6 +440,125 @@ class MenuContentsTests(unittest.TestCase):
         self.assertEqual(self.db.artist_favourites, [(2, True)])
         self.assertTrue(artist.favorite)
         self.assertEqual(self.window.favourite_invalidations, 1)
+
+    def test_artist_label_follows_passed_object_state(self):
+        artist = make_artist()
+        menu, _group = menus.artist_menu(
+            artist, self.window, self.library, self.player
+        )
+        self.assertIn("Favourite", labels(menu))
+        self.assertNotIn("Remove from favourites", labels(menu))
+
+        _menu, group = menus.artist_menu(
+            artist, self.window, self.library, self.player
+        )
+        group.lookup_action("favorite").activate(None)
+
+        menu, _group = menus.artist_menu(
+            artist, self.window, self.library, self.player
+        )
+        self.assertIn("Remove from favourites", labels(menu))
+        self.assertNotIn("Favourite", labels(menu))
+
+    def all_menus(self):
+        return {
+            "track": menus.track_menu(
+                make_track(), self.window, self.library, self.player
+            ),
+            "album": menus.album_menu(
+                make_album(), self.window, self.library, self.player
+            ),
+            "artist": menus.artist_menu(
+                make_artist(), self.window, self.library, self.player
+            ),
+        }
+
+    def test_every_menu_has_playback_playlist_and_find_families(self):
+        for kind, (menu, group) in self.all_menus().items():
+            with self.subTest(menu=kind):
+                items = labels(menu)
+                self.assertIn("Play", items)
+                self.assertIn(PLAYLIST_LABELS[kind], items)
+                self.assertIn("Find covers", items)
+                self.assertIn("Find live versions", items)
+                actions = set(group.list_actions())
+                for expected in (
+                    "play",
+                    "enqueue",
+                    "add-playlist",
+                    "find-covers",
+                    "find-live",
+                ):
+                    self.assertIn(expected, actions)
+
+    def test_playlist_submenus_target_integer_ids_and_skip_smart(self):
+        for kind, (menu, group) in self.all_menus().items():
+            with self.subTest(menu=kind):
+                submenu = submenu_labeled(menu, PLAYLIST_LABELS[kind])
+                self.assertIsNotNone(submenu)
+                self.assertEqual(
+                    submenu_entries(submenu),
+                    [("Evening", "ctx.add-playlist", 4)],
+                )
+                for index in range(submenu.get_n_items()):
+                    target = submenu.get_item_attribute_value(
+                        index,
+                        Gio.MENU_ATTRIBUTE_TARGET,
+                        GLib.VariantType.new("i"),
+                    )
+                    self.assertIsNotNone(target)
+                    self.assertEqual(target.get_type_string(), "i")
+                action = group.lookup_action("add-playlist")
+                self.assertIsNotNone(action)
+                self.assertTrue(
+                    action.get_parameter_type().equal(
+                        GLib.VariantType.new("i")
+                    )
+                )
+
+
+class SmartOnlyMenuTests(unittest.TestCase):
+    def setUp(self):
+        self.playlists = [
+            SimpleNamespace(id=1, name="Smart One", smart=True),
+            SimpleNamespace(id=2, name="Smart Two", smart=True),
+        ]
+        self.db = FakeDB(
+            self.playlists,
+            album_tracks=[make_track()],
+            artist_tracks=[make_track()],
+        )
+        self.library = FakeLibrary(self.db)
+        self.window = FakeWindow()
+        self.player = FakePlayer()
+
+    def all_menus(self):
+        return {
+            "track": menus.track_menu(
+                make_track(), self.window, self.library, self.player
+            ),
+            "album": menus.album_menu(
+                make_album(), self.window, self.library, self.player
+            ),
+            "artist": menus.artist_menu(
+                make_artist(), self.window, self.library, self.player
+            ),
+        }
+
+    def test_smart_only_library_has_no_playlist_submenu(self):
+        for kind, (menu, _group) in self.all_menus().items():
+            with self.subTest(menu=kind):
+                items = labels(menu)
+                self.assertNotIn(PLAYLIST_LABELS[kind], items)
+                self.assertIsNone(submenu_labeled(menu, PLAYLIST_LABELS[kind]))
+
+    def test_smart_only_library_keeps_playback_and_find(self):
+        for kind, (menu, _group) in self.all_menus().items():
+            with self.subTest(menu=kind):
+                items = labels(menu)
+                self.assertIn("Play", items)
+                self.assertIn("Find covers", items)
+                self.assertIn("Find live versions", items)
 
 
 if __name__ == "__main__":

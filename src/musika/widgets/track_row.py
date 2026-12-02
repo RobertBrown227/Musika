@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from ..models import Track, TrackItem
 from .actions import HoverActions
 from .cover import Cover
+from .menus import present_entity_menu, track_menu
 
 
 def ellipsize(label: Gtk.Label, chars: int = 40) -> None:
@@ -405,9 +406,10 @@ class TrackList(Gtk.Box):
         else:
             self._checked.discard(track_id)
         count = len(self.selected_tracks())
-        if count:
-            self._selection_label.set_text(f"{count} selected")
-        self._selection_bar.set_reveal_child(count > 0)
+        if hasattr(self, "_selection_bar"):
+            if count:
+                self._selection_label.set_text(f"{count} selected")
+            self._selection_bar.set_reveal_child(count > 0)
 
     def _play_selected(self) -> None:
         tracks = self.selected_tracks()
@@ -436,10 +438,9 @@ class TrackList(Gtk.Box):
     def set_tracks(self, tracks: list[Track], *, empty_title: str | None = None,
                    empty_description: str | None = None, scroll: bool = True) -> None:
         self._tracks = list(tracks)
-        if hasattr(self, "_checked"):
-            self._checked.clear()
-            if hasattr(self, "_selection_bar"):
-                self._selection_bar.set_reveal_child(False)
+        self._checked.clear()
+        if hasattr(self, "_selection_bar"):
+            self._selection_bar.set_reveal_child(False)
         items = [TrackItem(track) for track in self._tracks]
         self.store.splice(0, self.store.get_n_items(), items)
         if empty_title:
@@ -460,7 +461,8 @@ class TrackList(Gtk.Box):
 
     def _clear_selection(self) -> None:
         self._checked.clear()
-        self._selection_bar.set_reveal_child(False)
+        if hasattr(self, "_selection_bar"):
+            self._selection_bar.set_reveal_child(False)
         self.set_tracks(self._tracks, scroll=False)
 
     def reload_playlist(self) -> None:
@@ -496,6 +498,8 @@ class TrackList(Gtk.Box):
             library=self.library,
         )
         row.set_context_callback(self._show_context_menu)
+        row.set_menu_extras(self._augment_menu)
+        row.set_play_callback(lambda track: self.emit("activate-track", track))
         row.set_check_mode(self._multi)
         row.set_check_callback(self._on_check_toggled)
         if self.playlist_id is not None:
@@ -575,117 +579,42 @@ class TrackList(Gtk.Box):
     # ----------------------------------------------------------- context menu
 
     def _show_context_menu(self, row, track: Track) -> None:
-        db = self.library.db
-        menu = Gio.Menu()
-        menu.append("Play", "ctx.play")
-        menu.append("Play next", "ctx.play-next")
-        menu.append("Add to queue", "ctx.enqueue")
-
-        section = Gio.Menu()
-        playlists = db.playlists()
-        if playlists:
-            submenu = Gio.Menu()
-            for playlist in playlists:
-                item = Gio.MenuItem.new(playlist.name, None)
-                item.set_action_and_target_value(
-                    "ctx.add-playlist", GLib.Variant("i", playlist.id)
-                )
-                submenu.append_item(item)
-            section.append_submenu("Add to playlist", submenu)
-        if self.playlist_id is not None:
-            selected = self.selected_tracks()
-            if len(selected) > 1:
-                section.append(f"Play {len(selected)} selected", "ctx.play-selected")
-                section.append(
-                    f"Remove {len(selected)} selected", "ctx.remove-selected"
-                )
-            else:
-                section.append("Remove from this playlist", "ctx.remove")
-            section.append("Move up", "ctx.move-up")
-            section.append("Move down", "ctx.move-down")
-        if section.get_n_items():
-            menu.append_section(None, section)
-
-        marks = Gio.Menu()
-        rating_menu = Gio.Menu()
-        for value in range(0, 6):
-            label = "No rating" if value == 0 else "★" * value
-            item = Gio.MenuItem.new(label, None)
-            item.set_action_and_target_value("ctx.rate", GLib.Variant("i", value))
-            rating_menu.append_item(item)
-        marks.append_submenu("Rating", rating_menu)
-        marks.append(
-            "Remove from favourites" if track.favorite else "Add to favourites",
-            "ctx.favorite",
+        menu, group = track_menu(
+            track, self.win, self.library, self.player,
+            play_callback=lambda t: self.emit("activate-track", t),
         )
-        menu.append_section(None, marks)
+        self._augment_menu(menu, group, track)
+        present_entity_menu(row, menu, group)
 
-        goto = Gio.Menu()
-        if track.album_id:
-            goto.append("Go to album", "ctx.goto-album")
-        if track.artist_id:
-            goto.append("Go to artist", "ctx.goto-artist")
-        if goto.get_n_items():
-            menu.append_section(None, goto)
+    def _augment_menu(self, menu, group, track: Track) -> None:
+        if self.playlist_id is None:
+            return
+        section = Gio.Menu()
+        selected = self.selected_tracks()
+        if len(selected) > 1:
+            section.append(f"Play {len(selected)} selected", "ctx.play-selected")
+            section.append(
+                f"Remove {len(selected)} selected", "ctx.remove-selected"
+            )
+        else:
+            section.append("Remove from this playlist", "ctx.remove")
+        section.append("Move up", "ctx.move-up")
+        section.append("Move down", "ctx.move-down")
+        menu.append_section(None, section)
 
-        group = Gio.SimpleActionGroup()
-
-        def add_action(name: str, callback, with_target: bool = False) -> None:
+        actions = (
+            ("play-selected", lambda: self._play_selected(), False),
+            ("remove-selected", lambda: self._remove_selected(), False),
+            ("remove", lambda: self._remove_from_playlist(track), False),
+            ("move-up", lambda: self._move_track(track, -1), False),
+            ("move-down", lambda: self._move_track(track, 1), False),
+        )
+        for name, callback, with_target in actions:
             action = Gio.SimpleAction.new(
                 name, GLib.VariantType.new("i") if with_target else None
             )
-            if with_target:
-                action.connect("activate", lambda _a, param: callback(param.get_int32()))
-            else:
-                action.connect("activate", lambda _a, _p: callback())
+            action.connect("activate", lambda _a, _p, cb=callback: cb())
             group.add_action(action)
-
-        add_action("play", lambda: self.emit("activate-track", track))
-        add_action("play-next", lambda: self.player.enqueue([track], next_up=True))
-        add_action("enqueue", lambda: self.player.enqueue([track]))
-        add_action(
-            "add-playlist", lambda pid: self._add_to_playlist(pid, track), with_target=True
-        )
-        add_action("remove", lambda: self._remove_from_playlist(track))
-        add_action("play-selected", self._play_selected)
-        add_action("remove-selected", self._remove_selected)
-        add_action("move-up", lambda: self._move_track(track, -1))
-        add_action("move-down", lambda: self._move_track(track, 1))
-        add_action("rate", lambda value: self._rate_track(row, track, value), with_target=True)
-        add_action("favorite", lambda: self._toggle_favorite(row, track))
-        add_action(
-            "goto-album",
-            lambda: self.win.open_album(track.album_id) if track.album_id else None,
-        )
-        add_action(
-            "goto-artist",
-            lambda: self.win.open_artist(track.artist_id) if track.artist_id else None,
-        )
-
-        popover = Gtk.PopoverMenu.new_from_model(menu)
-        popover.set_has_arrow(True)
-        popover.insert_action_group("ctx", group)
-        popover.set_parent(row)
-        popover.set_halign(Gtk.Align.START)
-
-        def on_closed(_popover) -> None:
-            popover.unparent()
-
-        popover.connect("closed", on_closed)
-        popover.popup()
-
-    def _rate_track(self, row, track: Track, value: int) -> None:
-        self.library.db.set_track_rating(track.id, value)
-        track.rating = value
-        row.refresh_marks()
-        self.win.invalidate_favourites()
-
-    def _toggle_favorite(self, row, track: Track) -> None:
-        value = not bool(track.favorite)
-        self.library.db.set_track_favorite(track.id, value)
-        track.favorite = value
-        row.refresh_marks()
-        self.win.invalidate_favourites()
 
     def _add_to_playlist(self, playlist_id: int, track: Track) -> None:
         if self.library.db.add_to_playlist(playlist_id, track.id):

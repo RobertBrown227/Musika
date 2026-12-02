@@ -217,9 +217,10 @@ class PlayerBar(Gtk.Box):
         self.favorite = FavoriteButton(18)
         self.favorite.connect("toggled", self._on_favorite_toggled)
         self.rating = StarRating(16)
+        self.rating.set_tooltip_text("Rate this song")
         self.rating.connect("changed", self._on_rating_changed)
-        marks.append(self.favorite)
         marks.append(self.rating)
+        marks.append(self.favorite)
 
         info.append(self.title_button)
         info.append(self.artist_button)
