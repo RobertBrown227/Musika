@@ -18,6 +18,7 @@ from . import APP_ICON, APP_NAME, APP_VERSION
 from . import theme
 from .models import format_total_duration
 from .mini import MiniPlayer
+from .playback_state import PlaybackState
 from .ui_scale import STEP, Metrics, clamp_scale
 from .widgets.global_search import GlobalSearch
 from .views.albums import AlbumPage, AlbumsView, compilation_summary
@@ -37,6 +38,7 @@ from .views.common import available_icon, icon_text_button
 from .widgets.player_bar import PlayerBar
 
 NAV_ITEMS = (
+    ("home", "Home", "go-home-symbolic"),
     ("albums", "Albums", "view-grid-symbolic"),
     ("radio", "Radio", "audio-radio-symbolic"),
     ("favourites", "Favourites", "emblem-favorite-symbolic"),
@@ -59,10 +61,11 @@ class MusikaWindow(Adw.ApplicationWindow):
         super().__init__(application=application, title=APP_NAME)
         self.library = library
         self.player = player
-        self._current_view = "albums"
+        self._current_view = "home"
         self._stale_views: set[str] = set()
         self._assistant_page = None
         self._equalizer_dialog = None
+        self._listening_dialog = None
         self._mini = None
         self._tray = None
         self._quitting = False
@@ -82,6 +85,9 @@ class MusikaWindow(Adw.ApplicationWindow):
 
         self._install_actions()
         self._build_ui()
+
+        self._playback_state = PlaybackState(self.library, self.player)
+        GLib.idle_add(self._restore_playback)
 
         self.library.connect("changed", self._on_library_changed)
         self.library.connect("scan-started", self._on_scan_started)
@@ -409,6 +415,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # Views are built on first use. Constructing all six up front (600+
         # album tiles, 9k song rows) delayed the first frame by several seconds.
         self._view_factories = {
+            "home": self._make_home_view,
             "albums": lambda: AlbumsView(self, self.library, self.player),
             "radio": lambda: RadioView(self, self.library, self.player),
             "biggrid": lambda: BigGridView(self, self.library, self.player),
@@ -460,10 +467,16 @@ class MusikaWindow(Adw.ApplicationWindow):
 
     # -------------------------------------------------------------------- views
 
+    def _make_home_view(self):
+        # Imported lazily: the view is built on first use, like every other one.
+        from .views.home import HomeView
+
+        return HomeView(self, self.library, self.player)
+
     def show_view(self, name: str) -> None:
-        if name not in ("albums", "radio", "biggrid", "visualizer", "favourites",
-                        "compilations", "songs", "artists", "genres", "playlists",
-                        "health", "history"):
+        if name not in ("home", "albums", "radio", "biggrid", "visualizer",
+                        "favourites", "compilations", "songs", "artists", "genres",
+                        "playlists", "health", "history"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -538,6 +551,21 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_lyrics_closed(self, *_args) -> None:
         self._lyrics_dialog = None
 
+    def open_listening(self) -> None:
+        """Open the Listening suggestions dialog, or raise the open one."""
+        if self._listening_dialog is not None:
+            self._listening_dialog.present(self)
+            return
+        from .widgets.listening_dialog import ListeningDialog
+
+        dialog = ListeningDialog(self, self.library, self.player)
+        dialog.connect("closed", self._on_listening_closed)
+        self._listening_dialog = dialog
+        dialog.present(self)
+
+    def _on_listening_closed(self, *_args) -> None:
+        self._listening_dialog = None
+
     def open_preferences(self) -> None:
         from .widgets.preferences import PreferencesDialog
 
@@ -577,8 +605,8 @@ class MusikaWindow(Adw.ApplicationWindow):
         # Metric-dependent widgets take their sizes at construction time, so the
         # grid views are dropped and rebuilt at the new scale. The Big Grid and
         # the Visualiser keep their own full-screen scale and stay untouched.
-        for name in ("albums", "radio", "favourites", "compilations", "songs",
-                     "artists", "genres", "playlists", "health", "history"):
+        for name in ("home", "albums", "radio", "favourites", "compilations",
+                     "songs", "artists", "genres", "playlists", "health", "history"):
             view = getattr(self, f"{name}_view", None)
             if view is not None:
                 self.stack.remove(view)
@@ -750,7 +778,10 @@ class MusikaWindow(Adw.ApplicationWindow):
             self._ensure_view("search")
             self.stack.set_visible_child_name("search")
             return
-        if self._current_view == "albums" and self.library.db.stats()["tracks"] == 0:
+        if (
+            self._current_view in ("home", "albums")
+            and self.library.db.stats()["tracks"] == 0
+        ):
             self.stack.set_visible_child_name("welcome")
             return
         self._ensure_view(self._current_view)
@@ -765,8 +796,10 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_library_changed(self, _library=None) -> None:
         # Rebuilding every grid at once after a scan is a visible freeze, so
         # only the visible view is refreshed; the rest reload when opened.
-        self._stale_views = {"albums", "biggrid", "favourites", "compilations",
-                             "songs", "artists", "genres", "playlists", "health", "history"}
+        self._stale_views = {
+            "home", "albums", "biggrid", "favourites", "compilations", "songs",
+            "artists", "genres", "playlists", "health", "history",
+        }
         self._reload_view(self._current_view)
         if getattr(self, "search_view", None) is not None:
             self.search_view.set_query(self.root_search.text())
@@ -871,6 +904,25 @@ class MusikaWindow(Adw.ApplicationWindow):
         self.player_bar.shuffle_button.set_active(True)
         self.player.play_tracks(tracks, random.randrange(len(tracks)))
         self.player.play()
+
+    def _restore_playback(self) -> bool:
+        """Bring back the last local queue, paused, once the window is up."""
+        state = getattr(self, "_playback_state", None)
+        if state is None:
+            return False
+        try:
+            restored = state.restore()
+        except Exception as exc:  # a bad saved state must not block startup
+            print(f"Musika: could not restore playback: {exc}", flush=True)
+            return False
+        if not restored:
+            return False
+        view = getattr(self, "home_view", None)
+        if view is not None and hasattr(view, "reload"):
+            view.reload()
+        self._stale_views.discard("home")
+        self.toast("Queue restored — press play to continue")
+        return False
 
     # -------------------------------------------------------------- navigation
 
@@ -987,6 +1039,9 @@ class MusikaWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------- close
 
     def _save_state(self) -> None:
+        state = getattr(self, "_playback_state", None)
+        if state is not None:
+            state.save_now()
         config = self.library.config
         config.set("window_width", self.get_width())
         config.set("window_height", self.get_height())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import gi
 
@@ -79,7 +80,8 @@ class FakeWindow:
 
 
 class FakePlayer:
-    def __init__(self):
+    def __init__(self, queue=()):
+        self.queue = list(queue)
         self.enqueued: list[tuple] = []
 
     def enqueue(self, tracks, next_up=False):
@@ -307,6 +309,7 @@ class MenuContentsTests(unittest.TestCase):
                 "add-playlist",
                 "find-covers",
                 "find-live",
+                "more-like",
                 "goto-album",
                 "goto-artist",
             },
@@ -319,6 +322,7 @@ class MenuContentsTests(unittest.TestCase):
             "Add to playlist",
             "Find covers",
             "Find live versions",
+            "More like this",
             "Go to album",
             "Go to artist",
         ):
@@ -517,6 +521,52 @@ class MenuContentsTests(unittest.TestCase):
                         GLib.VariantType.new("i")
                     )
                 )
+
+
+class MoreLikeTests(unittest.TestCase):
+    def setUp(self):
+        self.db = FakeDB()
+        self.library = FakeLibrary(self.db)
+        self.window = FakeWindow()
+        self.track = make_track()
+
+    def build(self, queue=()):
+        self.player = FakePlayer(queue)
+        menu, group = menus.track_menu(
+            self.track, self.window, self.library, self.player
+        )
+        return menu, group
+
+    def test_more_like_label_and_action(self):
+        menu, group = self.build()
+        self.assertIn("More like this", labels(menu))
+        self.assertIn("more-like", group.list_actions())
+
+    def test_more_like_enqueues_next_up_and_toasts(self):
+        suggestions = [
+            make_track(id=10, title="Second"),
+            make_track(id=11, title="Third"),
+        ]
+        with patch("musika.recommend.more_like", return_value=suggestions) as call:
+            _menu, group = self.build(
+                queue=[make_track(id=7), make_track(id=8)]
+            )
+            group.lookup_action("more-like").activate(None)
+
+        self.assertEqual(self.player.enqueued, [(suggestions, True)])
+        self.assertEqual(self.window.toasts, ["Queued 2 songs like this"])
+        self.assertIs(call.call_args.args[1], self.track)
+        self.assertEqual(call.call_args.kwargs["limit"], 10)
+        self.assertEqual(set(call.call_args.kwargs["exclude_ids"]), {1, 7, 8})
+
+    def test_more_like_without_suggestions_toasts_and_skips_queue(self):
+        with patch("musika.recommend.more_like", return_value=[]) as call:
+            _menu, group = self.build()
+            group.lookup_action("more-like").activate(None)
+
+        self.assertEqual(self.player.enqueued, [])
+        self.assertEqual(self.window.toasts, ["No suggestions"])
+        self.assertEqual(set(call.call_args.kwargs["exclude_ids"]), {1})
 
 
 class SmartOnlyMenuTests(unittest.TestCase):

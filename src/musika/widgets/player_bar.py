@@ -12,6 +12,7 @@ gi.require_version("GLib", "2.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import GLib, Gtk, Pango
 
+from .. import recommend
 from ..models import format_duration
 from ..views.common import available_icon
 from ..palette import gradient_colors, hex_color, readable_ink
@@ -117,6 +118,8 @@ class PlayerBar(Gtk.Box):
         self._scrubbing = False
         self._save_sources: dict[str, int] = {}
         self._art_colors = None
+        self._suggest_signature = None
+        self._suggestions: list = []
 
         self.add_css_class("player-bar")
         self.set_margin_top(4)
@@ -282,6 +285,7 @@ class PlayerBar(Gtk.Box):
         right.append(self._build_lyrics_button())
         right.append(self._build_equalizer_button())
         right.append(self._build_volume_button())
+        right.append(self._build_listening_button())
         right.append(self._build_queue_button())
 
         center_box.set_start_widget(left)
@@ -430,6 +434,26 @@ class PlayerBar(Gtk.Box):
         self.volume_button.set_popover(popover)
         return self.volume_button
 
+    def _build_listening_button(self) -> Gtk.Button:
+        self.listening_button = Gtk.Button()
+        self.listening_button.set_child(
+            self._image(
+                available_icon(
+                    "applications-science-symbolic",
+                    "starred-symbolic",
+                    "emblem-favorite-symbolic",
+                )
+            )
+        )
+        self.listening_button.add_css_class("flat")
+        self.listening_button.add_css_class("circular")
+        self.listening_button.add_css_class("utility-button")
+        self.listening_button.set_size_request(34, 34)
+        self.listening_button.set_valign(Gtk.Align.CENTER)
+        self.listening_button.set_tooltip_text("Listening suggestions · Ask Musika")
+        self.listening_button.connect("clicked", lambda _b: self.win.open_listening())
+        return self.listening_button
+
     def _build_queue_button(self) -> Gtk.MenuButton:
         self.queue_button = Gtk.MenuButton()
         self.queue_button.add_css_class("flat")
@@ -471,6 +495,29 @@ class PlayerBar(Gtk.Box):
         self.queue_empty.set_margin_bottom(8)
         box.append(self.queue_empty)
 
+        self.suggest_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.suggest_section.set_margin_top(2)
+        suggest_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        suggest_head.set_margin_start(14)
+        suggest_head.set_margin_end(10)
+        suggest_title = Gtk.Label(label="Suggested next")
+        suggest_title.add_css_class("heading")
+        suggest_title.set_xalign(0.0)
+        suggest_title.set_hexpand(True)
+        self.suggest_all = Gtk.Button(label="Queue all")
+        self.suggest_all.add_css_class("flat")
+        self.suggest_all.set_tooltip_text("Queue every suggestion")
+        self.suggest_all.connect("clicked", self._on_queue_all_suggestions)
+        suggest_head.append(suggest_title)
+        suggest_head.append(self.suggest_all)
+        self.suggest_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.suggest_list.set_margin_start(12)
+        self.suggest_list.set_margin_end(6)
+        self.suggest_section.append(suggest_head)
+        self.suggest_section.append(self.suggest_list)
+        self.suggest_section.set_visible(False)
+        box.append(self.suggest_section)
+
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         footer.set_margin_start(12)
         footer.set_margin_end(12)
@@ -486,6 +533,8 @@ class PlayerBar(Gtk.Box):
         box.append(footer)
 
         popover.set_child(box)
+        self.queue_popover = popover
+        popover.connect("map", lambda _p: self._refresh_suggestions())
         self.queue_button.set_popover(popover)
         self._refresh_queue()
         return self.queue_button
@@ -522,6 +571,7 @@ class PlayerBar(Gtk.Box):
             self.playing_bars.set_playing(False)
             self.play_button.remove_css_class("playing")
             self._sync_art_colours(None)
+            self._refresh_suggestions()
             return
         self.title.set_text(track.title or "Untitled")
         self.artist.set_text(track.artist or "")
@@ -746,6 +796,7 @@ class PlayerBar(Gtk.Box):
         queue = self.player.queue
         if not queue:
             self.queue_empty.set_visible(True)
+            self._refresh_suggestions()
             return
         self.queue_empty.set_visible(False)
         for index, track in enumerate(queue):
@@ -803,10 +854,102 @@ class PlayerBar(Gtk.Box):
             box.append(actions)
             row.set_child(box)
             self.queue_list.append(row)
+        self._refresh_suggestions()
 
     def _on_queue_row_activated(self, _list, row) -> None:
         self.player.play_index(row.index)
         self.queue_button.popdown()
+
+    # -------------------------------------------------------- queue suggestions
+
+    def _queue_signature(self):
+        """Cache key: the current track plus the whole queue, in order."""
+        current = self.player.current
+        return (
+            current.id if current is not None else None,
+            tuple(track.id for track in self.player.queue),
+        )
+
+    def _refresh_suggestions(self) -> None:
+        """Rebuild Suggested next lazily; never on position ticks."""
+        if not hasattr(self, "suggest_section"):
+            return
+        popover = getattr(self, "queue_popover", None)
+        if popover is None or not popover.get_visible():
+            return
+        signature = self._queue_signature()
+        if signature == self._suggest_signature:
+            return
+        self._suggest_signature = signature
+        current = self.player.current
+        if current is None:
+            # Nothing playing: a "next" shelf would be noise.
+            self._suggestions = []
+            self._rebuild_suggestion_rows()
+            return
+        exclude = set(signature[1])
+        if current is not None and current.id is not None:
+            exclude.add(current.id)
+        try:
+            suggestions = recommend.queue_suggestions(
+                self.library.db, limit=5, exclude_ids=exclude
+            )
+        except Exception:
+            suggestions = []
+        self._suggestions = list(suggestions)
+        self._rebuild_suggestion_rows()
+
+    def _rebuild_suggestion_rows(self) -> None:
+        while (child := self.suggest_list.get_first_child()) is not None:
+            self.suggest_list.remove(child)
+        self.suggest_section.set_visible(bool(self._suggestions))
+        for track in self._suggestions:
+            self.suggest_list.append(self._suggestion_row(track))
+
+    def _suggestion_row(self, track) -> Gtk.Box:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_margin_top(2)
+        row.set_margin_bottom(2)
+        row.set_margin_start(2)
+        row.set_margin_end(2)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True)
+        title = Gtk.Label(label=track.title or "Untitled")
+        title.set_xalign(0.0)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(30)
+        artist = Gtk.Label(label=track.artist or "")
+        artist.add_css_class("dim-label")
+        artist.add_css_class("caption")
+        artist.set_xalign(0.0)
+        artist.set_ellipsize(Pango.EllipsizeMode.END)
+        artist.set_max_width_chars(30)
+        info.append(title)
+        info.append(artist)
+        row.append(info)
+        add = Gtk.Button()
+        add.add_css_class("flat")
+        add.add_css_class("circular")
+        add.set_size_request(30, 30)
+        add.set_valign(Gtk.Align.CENTER)
+        add.set_child(self._image("list-add-symbolic", 14))
+        add.set_tooltip_text("Queue")
+        add.connect(
+            "clicked", lambda _b, t=track: GLib.idle_add(self._queue_suggestion, t)
+        )
+        row.append(add)
+        return row
+
+    def _queue_suggestion(self, track) -> bool:
+        if track is not None:
+            self.player.enqueue([track])
+        return False
+
+    def _on_queue_all_suggestions(self, _button) -> None:
+        tracks = [track for track in self._suggestions if track is not None]
+        if not tracks:
+            return
+        self.player.enqueue(tracks)
+        self.win.toast(f"Queued {len(tracks)} suggestions")
 
     def _on_clear_upcoming(self, _button) -> None:
         removed = self.player.clear_upcoming()

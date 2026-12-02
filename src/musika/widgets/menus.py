@@ -136,6 +136,29 @@ def track_menu(
         lambda: _present_find(window, library, live, "Find live versions"),
     )
 
+    def do_more_like() -> None:
+        from .. import recommend
+
+        exclude = {
+            item.id
+            for item in getattr(player, "queue", ())
+            if item is not None and item.id is not None
+        }
+        exclude.add(track.id)
+        tracks = recommend.more_like(
+            library.db, track, limit=10, exclude_ids=exclude
+        )
+        if tracks:
+            player.enqueue(tracks, next_up=True)
+            window.toast(f"Queued {len(tracks)} songs like this")
+        else:
+            window.toast("No suggestions")
+
+    more_section = Gio.Menu()
+    more_section.append("More like this", "ctx.more-like")
+    menu.append_section(None, more_section)
+    _add_action(group, "more-like", do_more_like)
+
     goto = Gio.Menu()
     if track.album_id:
         goto.append("Go to album", "ctx.goto-album")
