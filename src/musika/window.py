@@ -790,6 +790,9 @@ class MusikaWindow(Adw.ApplicationWindow):
     def invalidate_favourites(self) -> None:
         self._stale_views.add("favourites")
 
+    def invalidate_home(self) -> None:
+        self._stale_views.add("home")
+
     def refresh_playlists(self) -> None:
         self.playlists_view.reload()
 

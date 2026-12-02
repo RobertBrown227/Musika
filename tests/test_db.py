@@ -592,3 +592,27 @@ class YearRangeTest(unittest.TestCase):
             [track.title for track in self.db.tracks_for_years(2000, 2030, limit=2)],
             ["Mid", "New"],
         )
+
+
+class RadioFavoriteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_radio_favourite_round_trip(self):
+        self.assertEqual(self.db.radio_favorite_ids(), set())
+        self.db.set_radio_favorite("bbc-radio-1", True)
+        self.db.set_radio_favorite("bbc-radio-2", True)
+        self.assertEqual(
+            self.db.radio_favorite_ids(), {"bbc-radio-1", "bbc-radio-2"}
+        )
+        self.db.set_radio_favorite("bbc-radio-1", False)
+        self.assertEqual(self.db.radio_favorite_ids(), {"bbc-radio-2"})
+
+    def test_radio_favourite_rejects_an_empty_id(self):
+        self.db.set_radio_favorite("", True)
+        self.assertEqual(self.db.radio_favorite_ids(), set())

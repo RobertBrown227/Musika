@@ -113,6 +113,14 @@ copies `data/radio` to `~/.local/share/musika/radio`, which `radio_dir()` checks
 Keep `data/radio/CREDITS.md` with the assets — the logos are trademarks used
 only for station identification.
 
+Radio favourites live in the `radio_favorites` table (`station_id`,
+`created_at`), not in the station catalog: `Database.set_radio_favorite()` /
+`radio_favorite_ids()`. `RadioTile` accepts `favorite` and `on_favorite`; the
+heart appears on hover/focus and stays visible when set. Favourites → Radio and
+Home's **Favourite radio** shelf filter `radio.stations()` by saved ids; unknown
+ids are ignored. Toggling a station calls `window.invalidate_favourites()` and
+`window.invalidate_home()`.
+
 YouTube support lives in `src/musika/stream.py`. `yt-dlp` handles search
 (`ytsearch` plus the playlist-filtered results page). Playback does **not** hand
 a YouTube URL to GStreamer: YouTube's DASH audio cannot be seeked that way (m4a

@@ -14,9 +14,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gdk, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
-from .. import recommend
+from .. import radio, recommend
 from ..models import format_duration, plural
 from ..ui_scale import Metrics
 from ..widgets.album_tile import AlbumTile
@@ -24,6 +24,7 @@ from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.collection_card import CollectionCard
 from ..widgets.cover import Cover
 from .common import dim_label, icon_text_button, scrolled_content, title_label
+from .radio import RadioTile
 
 RECENT_LIMIT = 8
 PLAYLIST_LIMIT = 8
@@ -250,6 +251,18 @@ class HomeView(Gtk.Box):
                 see_all="playlists",
             )
 
+        favorite_radio = [
+            station
+            for station in radio.stations()
+            if station.id in self.library.db.radio_favorite_ids()
+        ]
+        if favorite_radio:
+            self._add_section(
+                "Favourite radio",
+                self._radio_tiles(favorite_radio),
+                see_all="radio",
+            )
+
         added = self.library.db.recently_added_albums(RECENT_LIMIT)
         if added:
             self._add_section("Recently added", self._album_tiles(added))
@@ -263,6 +276,29 @@ class HomeView(Gtk.Box):
             )
 
     # -- cards -----------------------------------------------------------
+
+    def _radio_tiles(self, stations):
+        return [
+            RadioTile(
+                station,
+                self.library.covers,
+                self.window.play_radio,
+                size=self.metrics.tile,
+                favorite=True,
+                on_favorite=self._toggle_radio,
+            )
+            for station in stations
+        ]
+
+    def _toggle_radio(self, station, favorite: bool) -> None:
+        self.library.db.set_radio_favorite(station.id, favorite)
+        self.window.invalidate_favourites()
+        GLib.idle_add(self.reload)
+        self.window.toast(
+            f"Added {station.name} to favourites"
+            if favorite
+            else f"Removed {station.name} from favourites"
+        )
 
     def _resume_card(self):
         current = self.player.current

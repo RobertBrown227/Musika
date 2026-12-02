@@ -46,6 +46,23 @@
   border-radius: 10px;
 }
 
+.radio-favorite {
+  background-color: alpha(black, 0.38);
+  border-radius: 9999px;
+}
+
+.radio-favorite image {
+  color: #ffffff;
+}
+
+.radio-favorite.active {
+  background-color: alpha(black, 0.55);
+}
+
+.radio-favorite.active image {
+  color: @destructive_color;
+}
+
 /* The grid needs a selectable FlowBox for clicks; hide its selection chrome. */
 flowbox > flowboxchild,
 flowbox > flowboxchild:selected,

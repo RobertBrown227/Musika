@@ -28,6 +28,12 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.2.2
+
+- **Favourite radio.** Heart any station from the Radio page. Favourite
+  stations get a **Radio** tab on Favourites and a **Favourite radio** shelf on
+  Home, so live stations sit alongside albums and mixes.
+
 ## New in V1.2.1
 
 - **Long-list scrolling.** The Artists list now owns its own scroller, so it
@@ -738,7 +744,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.2.1**. The same version is reported in **About Musika** and in
+Musika **1.2.2**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

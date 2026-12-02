@@ -5,12 +5,14 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("GLib", "2.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from .. import radio
 from ..ui_scale import Metrics
 from ..widgets.cover import Cover
+from ..widgets.rating import FavoriteButton
 from .common import available_icon, dim_label, scrolled_content, title_label
 
 
@@ -23,14 +25,19 @@ class RadioTile(Gtk.Box):
         covers,
         on_activate,
         size: int = 168,
+        *,
+        favorite: bool = False,
+        on_favorite=None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.station = station
+        self.on_favorite = on_favorite
         self.add_css_class("radio-tile")
         self.set_size_request(size, -1)
         self.set_halign(Gtk.Align.START)
         self.set_valign(Gtk.Align.START)
         self.set_tooltip_text(f"{station.name}\n{station.network}")
+        self.set_focusable(True)
 
         self.cover = Cover(
             covers,
@@ -39,8 +46,32 @@ class RadioTile(Gtk.Box):
             icon=available_icon("audio-radio-symbolic", "radio-symbolic"),
         )
         self.cover.add_css_class("radio-logo")
-        self.append(self.cover)
+
+        self.favorite_button = FavoriteButton(16)
+        self.favorite_button.add_css_class("radio-favorite")
+        self.favorite_button.set_halign(Gtk.Align.END)
+        self.favorite_button.set_valign(Gtk.Align.START)
+        self.favorite_button.set_margin_top(6)
+        self.favorite_button.set_margin_end(6)
+        self.favorite_button.set_favorite(bool(favorite))
+        self.favorite_button.set_visible(bool(favorite))
+        self.favorite_button.connect("clicked", self._on_favorite_clicked)
+        self._favorite = bool(favorite)
+
+        overlay = Gtk.Overlay()
+        overlay.set_child(self.cover)
+        overlay.add_overlay(self.favorite_button)
+        self.append(overlay)
         self.cover.set_art(station.logo)
+
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", lambda *_a: self.favorite_button.set_visible(True))
+        motion.connect("leave", lambda *_a: self._hide_favorite_if_idle())
+        self.add_controller(motion)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda *_a: self.favorite_button.set_visible(True))
+        focus.connect("leave", lambda *_a: self._hide_favorite_if_idle())
+        self.add_controller(focus)
 
         name = Gtk.Label(label=station.name)
         name.add_css_class("body")
@@ -58,8 +89,44 @@ class RadioTile(Gtk.Box):
         self.append(network)
 
         gesture = Gtk.GestureClick()
-        gesture.connect("released", lambda *_a: on_activate(station))
+        gesture.connect("released", self._on_clicked)
         self.add_controller(gesture)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
+
+    def _on_clicked(self, _gesture, _n_press, x, y) -> None:
+        widget = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self:
+            if isinstance(widget, (Gtk.Button, Gtk.MenuButton)):
+                return
+            widget = widget.get_parent()
+        self.on_activate(self.station)
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self.on_activate(self.station)
+            return True
+        return False
+
+    def _on_favorite_clicked(self, button) -> None:
+        self._favorite = bool(button.get_active())
+        self.favorite_button.set_visible(True)
+        if self.on_favorite is not None:
+            self.on_favorite(self.station, self._favorite)
+
+    def _hide_favorite_if_idle(self) -> None:
+        if self._favorite:
+            self.favorite_button.set_visible(True)
+            return
+        if self.favorite_button.has_focus():
+            return
+        self.favorite_button.set_visible(False)
+
+    def set_favorite(self, favorite: bool) -> None:
+        self._favorite = bool(favorite)
+        self.favorite_button.set_favorite(self._favorite)
 
     def set_playing(self, playing: bool) -> None:
         if playing:
@@ -123,6 +190,7 @@ class RadioView(Gtk.Box):
 
         query = self.search.get_text().strip()
         groups = radio.grouped()
+        favorites = self.library.db.radio_favorite_ids()
         shown = 0
         matches = {station.id for station in radio.filter_stations(query)} if query else None
         for network, stations in groups:
@@ -134,7 +202,12 @@ class RadioView(Gtk.Box):
             flow = self._flow(metrics)
             for station in stations:
                 tile = RadioTile(
-                    station, self.library.covers, self._play, size=metrics.tile
+                    station,
+                    self.library.covers,
+                    self._play,
+                    size=metrics.tile,
+                    favorite=station.id in favorites,
+                    on_favorite=self._toggle_favorite,
                 )
                 self._tiles[station.id] = tile
                 flow.append(tile)
@@ -182,6 +255,17 @@ class RadioView(Gtk.Box):
 
     def _play(self, station: radio.RadioStation) -> None:
         self.win.play_radio(station)
+
+    def _toggle_favorite(self, station: radio.RadioStation, favorite: bool) -> None:
+        self.library.db.set_radio_favorite(station.id, favorite)
+        self.win.invalidate_favourites()
+        if hasattr(self.win, "invalidate_home"):
+            self.win.invalidate_home()
+        self.win.toast(
+            f"Added {station.name} to favourites"
+            if favorite
+            else f"Removed {station.name} from favourites"
+        )
 
     def _on_track_changed(self, _player) -> None:
         self._sync_playing()

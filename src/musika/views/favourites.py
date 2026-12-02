@@ -8,12 +8,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk
 
+from .. import radio
 from ..models import Album, Artist, plural
 from ..ui_scale import Metrics
 from ..widgets.album_tile import AlbumTile
 from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.track_row import TrackList
 from .common import dim_label, scrolled_content, title_label
+from .radio import RadioTile
 
 EMPTY_STYLE = "dim-label"
 
@@ -49,6 +51,7 @@ class FavouritesView(Gtk.Box):
 
         self.stack.add_titled(self._build_albums(), "albums", "Albums")
         self.stack.add_titled(self._build_artists(), "artists", "Artists")
+        self.stack.add_titled(self._build_radio(), "radio", "Radio")
         self.stack.add_titled(self._build_songs(), "songs", "Songs")
         self.append(self.stack)
 
@@ -106,6 +109,51 @@ class FavouritesView(Gtk.Box):
 
         return scrolled_content(content)
 
+    # ----------------------------------------------------------------- radio
+
+    def _build_radio(self) -> Gtk.Widget:
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        content.append(title_label("Favourite radio", "title-4"))
+        self.radio_flow = self._flow()
+        content.append(self.radio_flow)
+        self.radio_empty = dim_label(
+            "No favourite stations yet. Tap the heart on a station.", "body"
+        )
+        content.append(self.radio_empty)
+        return scrolled_content(content)
+
+    def _reload_radio(self) -> None:
+        favorite_ids = self.library.db.radio_favorite_ids()
+        stations = [
+            station for station in radio.stations() if station.id in favorite_ids
+        ]
+        self._clear(self.radio_flow)
+        for station in stations:
+            self.radio_flow.append(
+                RadioTile(
+                    station,
+                    self.library.covers,
+                    self.win.play_radio,
+                    size=self.metrics.tile,
+                    favorite=True,
+                    on_favorite=self._toggle_radio,
+                )
+            )
+        self.radio_flow.set_visible(bool(stations))
+        self.radio_empty.set_visible(not stations)
+
+    def _toggle_radio(self, station: radio.RadioStation, favorite: bool) -> None:
+        self.library.db.set_radio_favorite(station.id, favorite)
+        if hasattr(self.win, "invalidate_home"):
+            self.win.invalidate_home()
+        self._reload_radio()
+        self._reload_counts()
+        self.win.toast(
+            f"Added {station.name} to favourites"
+            if favorite
+            else f"Removed {station.name} from favourites"
+        )
+
     # ----------------------------------------------------------------- songs
 
     def _build_songs(self) -> Gtk.Widget:
@@ -156,13 +204,20 @@ class FavouritesView(Gtk.Box):
     def reload(self) -> None:
         self._reload_albums()
         self._reload_artists()
+        self._reload_radio()
         self._reload_songs()
+        self._reload_counts()
+
+    def _reload_counts(self) -> None:
         albums = self.library.db.favorite_albums()
         artists = self.library.db.favorite_artists()
         tracks = self.library.db.favorite_tracks()
+        stations = self.library.db.radio_favorite_ids()
         self.count.set_text(
             f"{plural(len(albums), 'album')} • "
-            f"{plural(len(artists), 'artist')} • {plural(len(tracks), 'song')} • "
+            f"{plural(len(artists), 'artist')} • "
+            f"{plural(len(stations), 'station')} • "
+            f"{plural(len(tracks), 'song')} • "
             f"{plural(len(self.library.db.rated_albums()), 'rated album')}"
         )
 

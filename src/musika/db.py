@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS playback_state (
     position   REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS radio_favorites (
+    station_id TEXT PRIMARY KEY,
+    created_at REAL NOT NULL DEFAULT 0
+);
 """
 
 # Keep this order identical to the fields on models.Track: reads build the
@@ -444,6 +449,32 @@ class Database:
         with self._lock:
             self._conn.execute("DELETE FROM playback_state")
             self._conn.commit()
+
+    # --------------------------------------------------------- radio favourites
+
+    def set_radio_favorite(self, station_id: str, favorite: bool) -> None:
+        station_id = str(station_id or "").strip()
+        if not station_id:
+            return
+        with self._lock:
+            if favorite:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO radio_favorites(station_id, created_at)"
+                    " VALUES(?, ?)",
+                    (station_id, time.time()),
+                )
+            else:
+                self._conn.execute(
+                    "DELETE FROM radio_favorites WHERE station_id = ?", (station_id,)
+                )
+            self._conn.commit()
+
+    def radio_favorite_ids(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT station_id FROM radio_favorites ORDER BY created_at"
+            )
+            return {str(row["station_id"]) for row in rows}
 
     def update_track_path(self, track_id: int, path: str) -> bool:
         """Point a track at a new file, keeping its id, art and playlists."""
