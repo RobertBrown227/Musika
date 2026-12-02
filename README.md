@@ -28,6 +28,12 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## Fixes in V1.2.3
+
+- **Radio tiles play again.** Adding the favourite heart briefly dropped the
+  tile's activation callback; clicking a station once more starts the stream,
+  while the heart still toggles without starting playback.
+
 ## New in V1.2.2
 
 - **Favourite radio.** Heart any station from the Radio page. Favourite
@@ -744,7 +750,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.2.2**. The same version is reported in **About Musika** and in
+Musika **1.2.3**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

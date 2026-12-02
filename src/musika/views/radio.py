@@ -31,6 +31,7 @@ class RadioTile(Gtk.Box):
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.station = station
+        self.on_activate = on_activate
         self.on_favorite = on_favorite
         self.add_css_class("radio-tile")
         self.set_size_request(size, -1)
