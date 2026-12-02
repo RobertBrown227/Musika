@@ -50,7 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "last_scan": 0,
     "songs_sort": "title",
     "grid_scale": 1.0,
-    "milkdrop_preset": "",
+    "milkdrop_preset": "Flexi - blame hexcollie twice",
     "milkdrop_favourites": [],
     "visualizer_auto_advance": 0,
     "replaygain_mode": "off",

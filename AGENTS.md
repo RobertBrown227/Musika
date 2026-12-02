@@ -90,7 +90,8 @@ runtime: `install-local.sh` downloads the user-space typelibs into
 `~/.local/share/musika/webkit6`, and `musika/__init__.py` puts that on
 `GI_TYPELIB_PATH` before GI initialises. If the runtime lib is missing, the page
 explains `sudo apt install gir1.2-webkit-6.0`. EQ state lives in the
-`equalizer_*` config keys; the last preset is `milkdrop_preset`.
+`equalizer_*` config keys; the last preset is `milkdrop_preset`, defaulting to
+`Flexi - blame hexcollie twice` (`DEFAULT_PRESET` in `views/visualizer.py`).
 
 Cover art is loaded through `CoverStore.texture_async`, which decodes and scales
 on daemon workers and creates the GTK texture on the main loop. The album grid

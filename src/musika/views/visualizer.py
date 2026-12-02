@@ -21,6 +21,7 @@ BANDS = 48
 DB_FLOOR = -58.0
 DB_CEIL = -6.0
 DB_SPAN = DB_CEIL - DB_FLOOR
+DEFAULT_PRESET = "Flexi - blame hexcollie twice"
 
 
 def spectrum_levels(values) -> list[float]:
@@ -78,7 +79,9 @@ class MilkdropView(Gtk.Box):
         self._webview = None
         self._ready = False
         self._mapped = False
-        self._pending_preset = library.config.get("milkdrop_preset") or ""
+        self._pending_preset = (
+            library.config.get("milkdrop_preset") or DEFAULT_PRESET
+        )
         self._favourites = self._load_favourites()
         self._auto_source = 0
         self._fullscreen = False

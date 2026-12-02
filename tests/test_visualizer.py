@@ -6,7 +6,7 @@ import json
 import unittest
 
 from musika.config import DEFAULTS
-from musika.views.visualizer import BANDS, milkdrop_dir, spectrum_levels
+from musika.views.visualizer import BANDS, DEFAULT_PRESET, milkdrop_dir, spectrum_levels
 
 
 class MilkdropAssetsTest(unittest.TestCase):
@@ -28,6 +28,9 @@ class MilkdropAssetsTest(unittest.TestCase):
 
     def test_default_preset_setting_exists(self):
         self.assertIn("milkdrop_preset", DEFAULTS)
+        self.assertEqual(DEFAULTS["milkdrop_preset"], DEFAULT_PRESET)
+        raw = (milkdrop_dir() / "previews.js").read_text(encoding="utf-8")
+        self.assertIn(DEFAULT_PRESET, raw)
 
     def test_favourites_default_is_a_list(self):
         self.assertEqual(DEFAULTS["milkdrop_favourites"], [])
