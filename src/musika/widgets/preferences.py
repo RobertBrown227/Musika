@@ -12,6 +12,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from .. import theme
 from .. import stream
+from ..ui_scale import Metrics
 
 REPLAYGAIN_MODES = (
     ("off", "Off"),
@@ -43,6 +44,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self.library = library
         self.player = player
         self.config = library.config
+        self._syncing_grid = False
 
         self.add(self._library_page())
         self.add(self._playback_page())
@@ -202,6 +204,18 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._tray.connect("notify::active", self._on_close_to_tray)
         group.add(self._tray)
         page.add(group)
+
+        content = Adw.PreferencesGroup(title="Content")
+        self._grid_size = Adw.SpinRow.new_with_range(80, 140, 10)
+        self._grid_size.set_title("Grid size")
+        self._grid_size.set_subtitle(
+            "Scales covers, tiles and rows. The Big Grid stays fixed."
+        )
+        self._grid_size.set_digits(0)
+        self._grid_size.set_value(float(Metrics.from_config(self.config).percent))
+        self._grid_size.connect("notify::value", self._on_grid_size_changed)
+        content.add(self._grid_size)
+        page.add(content)
         return page
 
     # ---------------------------------------------------------------- folders
@@ -323,3 +337,17 @@ class PreferencesDialog(Adw.PreferencesDialog):
         action = getattr(self.win, "_close_to_tray_action", None)
         if action is not None:
             action.set_state(GLib.Variant.new_boolean(value))
+
+    def _on_grid_size_changed(self, row, _param) -> None:
+        if self._syncing_grid:
+            return
+        self.config.set("grid_scale", row.get_value() / 100.0)
+        self.win.apply_grid_scale()
+
+    def sync_grid_scale(self, scale: float) -> None:
+        row = getattr(self, "_grid_size", None)
+        if row is None:
+            return
+        self._syncing_grid = True
+        row.set_value(round(scale * 100))
+        self._syncing_grid = False

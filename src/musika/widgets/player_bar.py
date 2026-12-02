@@ -167,7 +167,9 @@ class PlayerBar(Gtk.Box):
         center_box.set_margin_bottom(10)
 
         left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        left.set_size_request(300, -1)
+        # Keep the bar under 720px so a narrow window never clips the
+        # transport or the header beside it. The labels ellipsize.
+        left.set_size_request(240, -1)
         self.cover = Cover(library.covers, 46, async_load=True)
         cover_button = Gtk.Button()
         cover_button.add_css_class("flat")
@@ -274,7 +276,7 @@ class PlayerBar(Gtk.Box):
         right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         right.set_halign(Gtk.Align.END)
         right.set_valign(Gtk.Align.CENTER)
-        right.set_size_request(280, -1)
+        right.set_size_request(200, -1)
         # Keep the group pinned to the far right of its reserved cell.
         right.append(Gtk.Box(hexpand=True))
         right.append(self._build_lyrics_button())

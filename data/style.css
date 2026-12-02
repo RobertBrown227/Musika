@@ -43,7 +43,7 @@
 .radio-logo {
   background-color: #ffffff;
   border: 1px solid alpha(@borders, 0.55);
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 /* The grid needs a selectable FlowBox for clicks; hide its selection chrome. */
@@ -680,9 +680,41 @@ popover.search-popover > contents {
 }
 
 .album-actions {
-  padding: 2px;
+  padding: 0;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+/* Separate circular controls read lighter than one dark pill over the art. */
+.album-actions .overflow-button,
+.album-actions .favorite-button {
+  background-color: alpha(black, 0.42);
   border-radius: 9999px;
-  background-color: alpha(black, 0.55);
+}
+
+.album-actions .overflow-button:hover,
+.album-actions .favorite-button:hover {
+  background-color: alpha(black, 0.62);
+}
+
+.album-tile.hovered .album-actions,
+.album-tile:focus-within .album-actions {
+  opacity: 1;
+}
+
+/* Album tiles use a compact heart + menu only, revealed on hover/focus. */
+.row-actions.compact-actions {
+  min-width: 64px;
+  min-height: 28px;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.compact-actions .overflow-button,
+.compact-actions .favorite-button {
+  min-width: 26px;
+  min-height: 26px;
 }
 
 /* The scrim sits on artwork, so its controls need light ink in both themes. */
@@ -754,6 +786,7 @@ popover.search-popover > contents {
 .reduced-motion .rating-trigger,
 .reduced-motion .overflow-button,
 .reduced-motion .album-play,
+.reduced-motion .album-actions,
 .reduced-motion .favorite-button {
   transition: none;
 }

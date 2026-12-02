@@ -9,6 +9,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk
 
 from ..models import Album, Artist, plural
+from ..ui_scale import Metrics
 from ..widgets.album_tile import AlbumTile
 from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.track_row import TrackList
@@ -25,6 +26,7 @@ class FavouritesView(Gtk.Box):
         self.win = window
         self.library = library
         self.player = player
+        self.metrics = Metrics.from_config(library.config)
 
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         header.set_margin_top(18)
@@ -78,13 +80,12 @@ class FavouritesView(Gtk.Box):
 
         return scrolled_content(content)
 
-    @staticmethod
-    def _flow() -> Gtk.FlowBox:
+    def _flow(self) -> Gtk.FlowBox:
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_homogeneous(False)
-        flow.set_column_spacing(18)
-        flow.set_row_spacing(22)
+        flow.set_column_spacing(self.metrics.gap_x)
+        flow.set_row_spacing(self.metrics.gap_y)
         flow.set_min_children_per_line(2)
         flow.set_max_children_per_line(14)
         flow.set_valign(Gtk.Align.START)
@@ -176,6 +177,7 @@ class FavouritesView(Gtk.Box):
                     album,
                     self.library.covers,
                     self.win.open_album,
+                    size=self.metrics.tile,
                     window=self.win,
                 )
             )
@@ -204,7 +206,7 @@ class FavouritesView(Gtk.Box):
         card.connect("clicked", lambda _b: self.win.open_artist(artist.id))
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        avatar = ArtistAvatar(self.library.covers, 44)
+        avatar = ArtistAvatar(self.library.covers, self.metrics.artist_card)
         avatar.set_artist(artist.name, artist.image_path)
         row.append(avatar)
         name = Gtk.Label(label=artist.name)

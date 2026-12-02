@@ -108,18 +108,15 @@ class AlbumTileTest(unittest.TestCase):
 
         self.assertEqual(tile.title.get_label(), "Renamed")
         self.assertTrue(tile.actions.favorite.get_active())
-        self.assertEqual(tile.actions.rating.get_rating(), 4)
+        self.assertIsNone(tile.actions.rating)
         self.assertEqual(favorite_badge_count(tile), 1)
 
-    def test_rating_change_writes_through_the_library(self):
-        window = FakeWindow()
-        tile = AlbumTile(
-            album(), window.library.covers, lambda _id: None, window=window
-        )
-        tile.actions.rating.emit("changed", 4)
-        self.assertEqual(window.library.db.ratings, [(7, 4)])
-        self.assertEqual(window.invalidations, 1)
-        self.assertEqual(tile.album.rating, 4)
+    def test_rating_is_not_inline_on_the_tile(self):
+        tile = AlbumTile(album(rating=4), FakeLibrary().covers, lambda _id: None)
+        self.assertIsNone(tile.actions.rating)
+        # The badge below the cover still shows the rating.
+        badge = tile.badges.get_first_child()
+        self.assertEqual(badge.get_first_child().get_next_sibling().get_label(), "4")
 
     def test_favourite_click_writes_through_the_library(self):
         window = FakeWindow()

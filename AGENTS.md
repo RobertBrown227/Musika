@@ -196,6 +196,56 @@ They are not part of the app and default to a dry run.
 - The sleep timer lives in `window.py`; it fades `player.set_volume()`, stops,
   then restores the previous volume.
 
+## Contextual actions, menus and artist favourites
+
+- `widgets/actions.py` holds the shared row/tile/hero controls. `RatingTrigger`
+  is one star plus value that opens a `StarRating` popover and emits
+  `changed(int)`. `HoverActions` is a fixed-width (92px) cluster: rating and
+  heart live in a `reveal-controls` box, and the `⋯` overflow is always
+  visible. Reveal rule: rating/heart show when the host is hovered or focused
+  **or** the item already has a rating/favourite; the overflow never hides.
+  Album tiles pass `show_rating=False, compact=True, auto_show_marks=False,
+  hide_when_idle=True` — a 64px heart + `⋯` cluster that only appears on
+  hover/focus, with rating in the tile menu and badge.
+  `attach(host, extras=())` wires the motion/focus controllers (extras such as
+  play/shuffle follow hover/focus only), `set_state(rating=, favorite=)` binds
+  values, and `set_menu_factory(factory)` takes `factory() -> (Gio.Menu,
+  Gio.SimpleActionGroup)`, called at popup time. Connect favourite handlers to
+  `clicked`, never `toggled` — `set_state` would otherwise write to the DB.
+- `widgets/menus.py` builds all right-click and overflow menus: `track_menu`,
+  `album_menu` and `artist_menu` return `(Gio.Menu, Gio.SimpleActionGroup)`
+  with actions namespaced `ctx.*` — `play`, `play-next`, `enqueue`,
+  `add-playlist` (int target), `find-covers`, `find-live`, `goto-album`,
+  `goto-artist`, `shuffle`, `favorite`. `present_entity_menu(parent, menu,
+  group, x=None, y=None)` parents a `Gtk.PopoverMenu`, inserts the group as
+  `ctx` and pops it up. "Add to playlist" lists non-smart playlists only.
+  `present_stream_search` is imported lazily inside the find callbacks, and
+  `menus.py` must not import `album_tile` at module scope (import cycle).
+- `TrackRow.set_menu_extras(cb)` / `set_play_callback(cb)`: `TrackList` appends
+  its playlist-only entries (`Play N selected`, `Remove from this playlist`,
+  `Move up/down`) via `_augment_menu` and routes **Play** to `activate-track`
+  so the list continues from that row. Keep the `hasattr(self,
+  "_selection_bar")` guards in `_on_check_toggled`, `_clear_selection` and
+  `set_tracks` — a non-selectable list has no selection bar.
+- Artist favourites: `artists.favorite INTEGER NOT NULL DEFAULT 0`, declared
+  in `SCHEMA` and in `MIGRATIONS["artists"]` (additive, no rescan).
+  `Artist.favorite` is the last dataclass field; use
+  `Database.set_artist_favorite()` and `Database.favorite_artists()` (same
+  counts as `artists()`, name order) for Favourites → Artists.
+- Reduced motion: `window.py` mirrors `gtk-enable-animations` into a
+  `.reduced-motion` CSS class and keeps it in sync via
+  `notify::gtk-enable-animations`; transitions must be disabled under it.
+- **Grid metrics:** `ui_scale.py` is the single source for tile size, grid gaps,
+  strip tiles, compact search tiles, row cover/height and the album column.
+  `Metrics.from_config(config)` reads `grid_scale` (80–140%, persisted in
+  `config.json`). Albums, radio, favourites, artists, songs, playlists, history
+  and search consume it; the Big Grid and Visualiser do not. `window.metrics()`
+  exposes it, and `window.apply_grid_scale()` rebuilds the metric-dependent
+  views live. Preferences → Appearance has the **Grid size** row.
+- **Warning:** `TRACK_COLUMNS` is read positionally into `Track` (no per-row
+  dict, for 9,000-song queries). Its order must match the `Track` field order
+  after the DB-backed fields — append new fields at the end.
+
 ## Listening features
 
 - `history.py` listens to `track-changed`, `position-changed` and `stopped`.

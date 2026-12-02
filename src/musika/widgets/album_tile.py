@@ -90,7 +90,16 @@ class AlbumTile(Gtk.Box):
         self.play_button.connect("clicked", lambda _b: self._activate())
         overlay.add_overlay(self.play_button)
 
-        self.actions = HoverActions(13)
+        # Cover art leads: keep the tile free of permanent chrome. The compact
+        # heart + menu appear only on hover/focus; rating stays on the badge
+        # below and in the tile menu.
+        self.actions = HoverActions(
+            12,
+            show_rating=False,
+            auto_show_marks=False,
+            compact=True,
+            hide_when_idle=True,
+        )
         self.actions.set_halign(Gtk.Align.END)
         self.actions.set_valign(Gtk.Align.START)
         self.actions.set_margin_top(6)
@@ -102,7 +111,9 @@ class AlbumTile(Gtk.Box):
         scrim.set_valign(Gtk.Align.START)
         scrim.set_margin_top(6)
         scrim.set_margin_end(6)
+        scrim.set_can_target(False)
         scrim.append(self.actions)
+        self.scrim = scrim
         overlay.add_overlay(scrim)
         self.append(overlay)
 
@@ -131,13 +142,9 @@ class AlbumTile(Gtk.Box):
             self.actions.set_menu_factory(
                 lambda: album_menu(self.album, window, window.library, window.player)
             )
-            if self.actions.rating is not None:
-                self.actions.rating.connect("changed", self._on_rating)
             if self.actions.favorite is not None:
                 self.actions.favorite.connect("clicked", self._on_favorite)
-            self.actions.set_state(
-                rating=album.rating, favorite=album.favorite
-            )
+            self.actions.set_state(favorite=album.favorite)
         else:
             self.actions.set_visible(False)
 
@@ -168,6 +175,7 @@ class AlbumTile(Gtk.Box):
         else:
             self.remove_css_class("hovered")
         self.play_button.set_can_target(value)
+        self.scrim.set_can_target(value)
 
     def _on_leave(self) -> None:
         self._set_hovered(_focus_within(self))
@@ -225,18 +233,11 @@ class AlbumTile(Gtk.Box):
 
     # -- write-through ---------------------------------------------------
 
-    def _on_rating(self, _trigger, rating: int) -> None:
-        self.window.library.db.set_album_rating(self.album.id, rating)
-        self.album.rating = rating
-        self.actions.set_state(rating=rating, favorite=self.album.favorite)
-        self._rebuild_badges()
-        self.window.invalidate_favourites()
-
     def _on_favorite(self, button) -> None:
         favorite = bool(button.get_active())
         self.window.library.db.set_album_favorite(self.album.id, favorite)
         self.album.favorite = favorite
-        self.actions.set_state(rating=self.album.rating, favorite=favorite)
+        self.actions.set_state(favorite=favorite)
         self._rebuild_badges()
         self.window.invalidate_favourites()
 
@@ -247,7 +248,7 @@ class AlbumTile(Gtk.Box):
         self.subtitle.set_label(album_artist_name(album))
         self.set_tooltip_text(f"{album.title}\n{album_artist_name(album)}")
         self._rebuild_badges()
-        self.actions.set_state(rating=album.rating, favorite=album.favorite)
+        self.actions.set_state(favorite=album.favorite)
 
 
 class CompactAlbumTile(Gtk.Box):
@@ -255,15 +256,27 @@ class CompactAlbumTile(Gtk.Box):
 
     __gtype_name__ = "MusikaCompactAlbumTile"
 
-    def __init__(self, album: Album, covers, on_activate):
+    def __init__(
+        self,
+        album: Album,
+        covers,
+        on_activate,
+        *,
+        width: int | None = None,
+        cover_size: int | None = None,
+    ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.album = album
         self.on_activate = on_activate
+        if width is None:
+            width = 220
+        if cover_size is None:
+            cover_size = 56
         self.add_css_class("compact-album-tile")
-        self.set_size_request(220, 64)
+        self.set_size_request(width, 64)
         self.set_focusable(True)
 
-        self.cover = Cover(covers, 56, async_load=True)
+        self.cover = Cover(covers, cover_size, async_load=True)
         self.cover.set_art(album.art_path)
         self.append(self.cover)
 

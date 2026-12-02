@@ -198,6 +198,21 @@ def album_menu(album, window, library, player) -> tuple[Gio.Menu, Gio.SimpleActi
         lambda: _present_find(window, library, live, "Find live versions"),
     )
 
+    rating_menu = Gio.Menu()
+    for value in range(0, 6):
+        label = "No rating" if value == 0 else "★" * value
+        item = Gio.MenuItem.new(label, None)
+        item.set_action_and_target_value("ctx.rate", GLib.Variant("i", value))
+        rating_menu.append_item(item)
+    menu.append_submenu("Rating", rating_menu)
+
+    def set_rating(value: int) -> None:
+        library.db.set_album_rating(album.id, value)
+        album.rating = value
+        window.invalidate_favourites()
+
+    _add_action(group, "rate", set_rating, target=True)
+
     if album.artist_id:
         menu.append("Go to artist", "ctx.goto-artist")
         _add_action(

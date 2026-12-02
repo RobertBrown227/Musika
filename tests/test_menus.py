@@ -348,6 +348,7 @@ class MenuContentsTests(unittest.TestCase):
                 "add-playlist",
                 "find-covers",
                 "find-live",
+                "rate",
                 "goto-artist",
             },
         )
@@ -359,6 +360,7 @@ class MenuContentsTests(unittest.TestCase):
             "Add album to playlist",
             "Find covers",
             "Find live versions",
+            "Rating",
             "Go to artist",
         ):
             self.assertIn(expected, items)

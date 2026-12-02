@@ -9,6 +9,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import GLib, Gtk, Pango
 
 from .. import radio
+from ..ui_scale import Metrics
 from ..widgets.cover import Cover
 from .common import available_icon, dim_label, scrolled_content, title_label
 
@@ -16,18 +17,24 @@ from .common import available_icon, dim_label, scrolled_content, title_label
 class RadioTile(Gtk.Box):
     __gtype_name__ = "MusikaRadioTile"
 
-    def __init__(self, station: radio.RadioStation, covers, on_activate) -> None:
+    def __init__(
+        self,
+        station: radio.RadioStation,
+        covers,
+        on_activate,
+        size: int = 168,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.station = station
         self.add_css_class("radio-tile")
-        self.set_size_request(112, -1)
+        self.set_size_request(size, -1)
         self.set_halign(Gtk.Align.START)
         self.set_valign(Gtk.Align.START)
         self.set_tooltip_text(f"{station.name}\n{station.network}")
 
         self.cover = Cover(
             covers,
-            96,
+            size,
             async_load=True,
             icon=available_icon("audio-radio-symbolic", "radio-symbolic"),
         )
@@ -39,7 +46,7 @@ class RadioTile(Gtk.Box):
         name.add_css_class("body")
         name.set_xalign(0.0)
         name.set_ellipsize(Pango.EllipsizeMode.END)
-        name.set_max_width_chars(14)
+        name.set_max_width_chars(18)
         self.append(name)
 
         network = Gtk.Label(label=station.network)
@@ -47,7 +54,7 @@ class RadioTile(Gtk.Box):
         network.add_css_class("dim-label")
         network.set_xalign(0.0)
         network.set_ellipsize(Pango.EllipsizeMode.END)
-        network.set_max_width_chars(14)
+        network.set_max_width_chars(18)
         self.append(network)
 
         gesture = Gtk.GestureClick()
@@ -112,6 +119,8 @@ class RadioView(Gtk.Box):
             self.sections.remove(child)
         self._tiles.clear()
 
+        metrics = Metrics.from_config(self.library.config)
+
         query = self.search.get_text().strip()
         groups = radio.grouped()
         shown = 0
@@ -122,9 +131,11 @@ class RadioView(Gtk.Box):
             if not stations:
                 continue
             self.sections.append(self._heading(network, len(stations)))
-            flow = self._flow()
+            flow = self._flow(metrics)
             for station in stations:
-                tile = RadioTile(station, self.library.covers, self._play)
+                tile = RadioTile(
+                    station, self.library.covers, self._play, size=metrics.tile
+                )
                 self._tiles[station.id] = tile
                 flow.append(tile)
             self.sections.append(flow)
@@ -156,12 +167,12 @@ class RadioView(Gtk.Box):
         return box
 
     @staticmethod
-    def _flow() -> Gtk.FlowBox:
+    def _flow(metrics: Metrics) -> Gtk.FlowBox:
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_homogeneous(False)
-        flow.set_column_spacing(16)
-        flow.set_row_spacing(20)
+        flow.set_column_spacing(metrics.gap_x)
+        flow.set_row_spacing(metrics.gap_y)
         flow.set_min_children_per_line(2)
         flow.set_max_children_per_line(14)
         flow.set_valign(Gtk.Align.START)

@@ -18,6 +18,7 @@ from . import APP_ICON, APP_NAME, APP_VERSION
 from . import theme
 from .models import format_total_duration
 from .mini import MiniPlayer
+from .ui_scale import STEP, Metrics, clamp_scale
 from .widgets.global_search import GlobalSearch
 from .views.albums import AlbumPage, AlbumsView, compilation_summary
 from .views.biggrid import BigGridView
@@ -128,6 +129,9 @@ class MusikaWindow(Adw.ApplicationWindow):
             "ai-providers": self.open_providers,
             "mini-player": self.toggle_mini_player,
             "visualizer": lambda: self.show_view("visualizer"),
+            "zoom-in": lambda: self._step_grid_scale(STEP),
+            "zoom-out": lambda: self._step_grid_scale(-STEP),
+            "zoom-reset": lambda: self._set_grid_scale(1.0),
             "preferences": self.open_preferences,
             "quit-app": self.quit_app,
         }
@@ -172,6 +176,9 @@ class MusikaWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.preferences", ["<Control>comma"])
             app.set_accels_for_action("win.next", ["<Control>Right"])
             app.set_accels_for_action("win.previous", ["<Control>Left"])
+            app.set_accels_for_action("win.zoom-in", ["<Control>plus", "<Control>equal"])
+            app.set_accels_for_action("win.zoom-out", ["<Control>minus"])
+            app.set_accels_for_action("win.zoom-reset", ["<Control>0"])
 
     def _on_color_scheme(self, action: Gio.SimpleAction, param) -> None:
         self.apply_theme(param.get_string())
@@ -250,6 +257,9 @@ class MusikaWindow(Adw.ApplicationWindow):
         view_section.append("Toggle Sidebar", "win.toggle-sidebar")
         view_section.append("Visualiser", "win.visualizer")
         view_section.append("Mini Player", "win.mini-player")
+        view_section.append("Zoom In", "win.zoom-in")
+        view_section.append("Zoom Out", "win.zoom-out")
+        view_section.append("Reset Grid Size", "win.zoom-reset")
         sleep_menu = Gio.Menu()
         for label, value in (
             ("15 minutes", "15"),
@@ -546,6 +556,43 @@ class MusikaWindow(Adw.ApplicationWindow):
         view = getattr(self, "visualizer_view", None)
         if view is not None and hasattr(view, "apply_auto_advance"):
             view.apply_auto_advance()
+
+    # --------------------------------------------------------------- grid zoom
+
+    def metrics(self) -> Metrics:
+        return Metrics.from_config(self.library.config)
+
+    def _step_grid_scale(self, delta: float) -> None:
+        self._set_grid_scale(self.metrics().scale + delta)
+
+    def _set_grid_scale(self, value: float) -> None:
+        scale = clamp_scale(value)
+        if scale != self.metrics().scale:
+            self.library.config.set("grid_scale", scale)
+        self.apply_grid_scale()
+
+    def apply_grid_scale(self) -> None:
+        if self.nav.get_visible_page() is not self._root_page:
+            self._pop_to_root()
+        # Metric-dependent widgets take their sizes at construction time, so the
+        # grid views are dropped and rebuilt at the new scale. The Big Grid and
+        # the Visualiser keep their own full-screen scale and stay untouched.
+        for name in ("albums", "radio", "favourites", "compilations", "songs",
+                     "artists", "genres", "playlists", "health", "history"):
+            view = getattr(self, f"{name}_view", None)
+            if view is not None:
+                self.stack.remove(view)
+                delattr(self, f"{name}_view")
+        if getattr(self, "search_view", None) is not None:
+            self.stack.remove(self.search_view)
+            self.search_view = None
+        self._stale_views.clear()
+        self._ensure_view(self._current_view)
+        self._update_visible_page()
+        prefs = getattr(self, "_preferences", None)
+        if prefs is not None and hasattr(prefs, "sync_grid_scale"):
+            prefs.sync_grid_scale(self.metrics().scale)
+        self.toast(f"Grid size {self.metrics().percent}%")
 
     # ------------------------------------------------------------- sleep timer
 

@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from ..models import Track, TrackItem
+from ..ui_scale import Metrics
 from .actions import HoverActions
 from .cover import Cover
 from .menus import present_entity_menu, track_menu
@@ -35,9 +36,13 @@ class TrackRow(Gtk.Box):
         self._library = library
         self._track: Track | None = None
         self._show_album = show_album
+        metrics = (
+            Metrics.from_config(library.config) if library is not None else Metrics()
+        )
         self.add_css_class("track-row")
         self.set_margin_start(8)
         self.set_margin_end(8)
+        self.set_size_request(-1, metrics.row_height)
 
         self.check = Gtk.CheckButton()
         self.check.set_visible(False)
@@ -60,7 +65,7 @@ class TrackRow(Gtk.Box):
         self.append(self.number_icon)
 
         if show_cover:
-            self.cover: Cover | None = Cover(covers, 40, async_load=True)
+            self.cover: Cover | None = Cover(covers, metrics.row_cover, async_load=True)
             self.append(self.cover)
         else:
             self.cover = None
@@ -81,7 +86,7 @@ class TrackRow(Gtk.Box):
         self.album_label = Gtk.Label(label="")
         self.album_label.add_css_class("dim-label")
         self.album_label.add_css_class("caption")
-        self.album_label.set_size_request(190, -1)
+        self.album_label.set_size_request(metrics.album_column, -1)
         self.album_label.set_visible(show_album)
         ellipsize(self.album_label, 30)
         self.append(self.album_label)
@@ -128,11 +133,22 @@ class TrackRow(Gtk.Box):
         player.connect("playing-changed", lambda *_: self._update_playing())
         player.connect("queue-changed", lambda *_: self._update_playing())
 
-        self.connect("notify::width", self._update_density)
+        # GtkWidget does not notify on ::width, and a row is normally bound
+        # before it is allocated. Poll the allocation once per frame while the
+        # row is mapped; GTK removes tick callbacks automatically on unmap.
+        self._density_width = -1
+        self.add_tick_callback(self._density_tick)
 
-    def _update_density(self, *_args) -> None:
+    def _density_tick(self, _widget, _clock) -> bool:
         width = self.get_width()
-        self.album_label.set_visible(self._show_album and width >= 900)
+        if width != self._density_width:
+            self._density_width = width
+            self._update_density(width)
+        return True
+
+    def _update_density(self, width: int | None = None) -> None:
+        width = self.get_width() if width is None else width
+        self.album_label.set_visible(self._show_album and width >= 820)
         self.plays_label.set_visible(
             bool(self._track and self._track.play_count) and width >= 820
         )

@@ -107,20 +107,27 @@ class HoverActions(Gtk.Box):
         *,
         show_rating: bool = True,
         show_favorite: bool = True,
+        auto_show_marks: bool = True,
+        compact: bool = False,
+        hide_when_idle: bool = False,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.add_css_class("row-actions")
-        self.set_size_request(92, -1)
+        if compact:
+            self.add_css_class("compact-actions")
+        self.set_size_request(64 if compact else 92, -1)
         self.set_valign(Gtk.Align.CENTER)
         self._revealed = False
         self._has_marks = False
+        self._auto_show_marks = auto_show_marks
+        self._hide_when_idle = hide_when_idle
         self._extras: list[Gtk.Widget] = []
         self._factory = None
         self._group = None
 
         self.reveal = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.reveal.add_css_class("reveal-controls")
-        self.reveal.set_size_request(60, -1)
+        self.reveal.set_size_request(30 if compact else 60, -1)
         self.rating = RatingTrigger(size) if show_rating else None
         self.favorite = FavoriteButton(size + 2) if show_favorite else None
         if self.rating is not None:
@@ -133,7 +140,7 @@ class HoverActions(Gtk.Box):
         self.overflow.add_css_class("overflow-button")
         self.overflow.set_icon_name("view-more-symbolic")
         self.overflow.set_tooltip_text("More actions")
-        self.overflow.set_size_request(28, 28)
+        self.overflow.set_size_request(26 if compact else 28, 26 if compact else 28)
         self.overflow.set_create_popup_func(self._create_menu)
 
         self.append(self.reveal)
@@ -163,6 +170,9 @@ class HoverActions(Gtk.Box):
         get the same reveal treatment but always hide when not revealed."""
         self._extras = list(extras)
         motion = Gtk.EventControllerMotion()
+        # ListView rows sit inside a scrolling widget that can consume motion;
+        # capture guarantees the row still sees hover for its actions.
+        motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         motion.connect("enter", lambda *_a: self.set_revealed(True))
         motion.connect("leave", lambda *_a: self._on_leave(host))
         host.add_controller(motion)
@@ -200,7 +210,7 @@ class HoverActions(Gtk.Box):
         button.insert_action_group("ctx", group)
 
     def _apply_visibility(self) -> None:
-        shown = self._revealed or self._has_marks
+        shown = self._revealed or (self._auto_show_marks and self._has_marks)
         if shown:
             self.reveal.remove_css_class("actions-hidden")
         else:
@@ -210,6 +220,12 @@ class HoverActions(Gtk.Box):
             self.rating.set_can_target(shown)
         if self.favorite is not None:
             self.favorite.set_can_target(shown)
+        if self._hide_when_idle:
+            if self._revealed:
+                self.remove_css_class("actions-hidden")
+            else:
+                self.add_css_class("actions-hidden")
+            self.set_can_target(self._revealed)
         for extra in self._extras:
             if self._revealed:
                 extra.remove_css_class("actions-hidden")

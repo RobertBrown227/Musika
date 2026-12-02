@@ -89,6 +89,28 @@ class HoverActionsTest(unittest.TestCase):
         self.assertEqual(self.actions.rating.get_rating(), 2)
         self.assertTrue(self.actions.favorite.get_active())
 
+    def test_auto_show_marks_can_be_disabled(self):
+        actions = HoverActions(12, show_rating=False, auto_show_marks=False)
+        actions.set_state(favorite=True)
+        self.assertIn("actions-hidden", actions.reveal.get_css_classes())
+        actions.set_revealed(True)
+        self.assertNotIn("actions-hidden", actions.reveal.get_css_classes())
+
+    def test_hide_when_idle_hides_the_whole_cluster(self):
+        actions = HoverActions(
+            12, show_rating=False, compact=True, hide_when_idle=True
+        )
+        self.assertIn("actions-hidden", actions.get_css_classes())
+        self.assertFalse(actions.get_can_target())
+        actions.set_revealed(True)
+        self.assertNotIn("actions-hidden", actions.get_css_classes())
+        self.assertTrue(actions.get_can_target())
+
+    def test_compact_cluster_is_narrower(self):
+        actions = HoverActions(12, show_rating=False, compact=True)
+        self.assertEqual(actions.get_size_request().width, 64)
+        self.assertIn("compact-actions", actions.get_css_classes())
+
     def test_set_menu_factory_stores_callable(self):
         factory = lambda: (None, None)
         self.actions.set_menu_factory(factory)

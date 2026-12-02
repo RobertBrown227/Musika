@@ -12,6 +12,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..models import Album, format_total_duration, plural
+from ..ui_scale import Metrics
 from ..widgets.actions import HoverActions
 from ..widgets.album_tile import AlbumTile, album_artist_name, compilation_badge
 from ..widgets.artwork_backdrop import ArtworkBackdrop
@@ -55,6 +56,7 @@ class AlbumsView(Gtk.Box):
         self.win = window
         self.library = library
         self.player = player
+        self.metrics = Metrics.from_config(library.config)
         self._albums_source = albums_source or library.db.albums
         self._summary = summary or self._library_summary
 
@@ -69,8 +71,8 @@ class AlbumsView(Gtk.Box):
         self.flow.set_activate_on_single_click(False)
         self.flow.connect("child-activated", self._on_child_activated)
         self.flow.set_homogeneous(False)
-        self.flow.set_column_spacing(20)
-        self.flow.set_row_spacing(26)
+        self.flow.set_column_spacing(self.metrics.gap_x)
+        self.flow.set_row_spacing(self.metrics.gap_y)
         self.flow.set_min_children_per_line(2)
         self.flow.set_max_children_per_line(14)
         self.flow.set_valign(Gtk.Align.START)
@@ -137,6 +139,7 @@ class AlbumsView(Gtk.Box):
                     album,
                     self.library.covers,
                     self.win.open_album,
+                    size=self.metrics.tile,
                     window=self.win,
                 )
             )

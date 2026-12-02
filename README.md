@@ -28,6 +28,29 @@ not own — it can look it up on YouTube and play it without leaving the app.
 
 ![Musika showing a library of 625 albums](screenshots/startup-albums.png)
 
+## New in V1.1
+
+- **Actions where you are.** Song and artist rows carry a heart, a single star
+  that opens a five-star popover, and a `⋯` menu. Album covers reveal a compact
+  heart and `⋯` on hover or keyboard focus, so the artwork stays clean; the
+  rating badge below the cover keeps its state visible. Row hearts and stars
+  stay visible once a song or artist is marked.
+- **One menu everywhere.** Right-click, the `⋯` button and the keyboard Menu key
+  open the same menu. It covers play, play next, queue, add to playlist, go to
+  album or artist, and **Find covers** / **Find live versions**, which now work
+  for songs, albums and artists rather than only from an album page.
+- **Artist favourites.** Heart an artist from its row or its page and it appears
+  in a new **Artists** tab on Favourites, next to favourite albums and songs.
+- **Consistent grids and zoom.** Albums, compilations, radio and favourites use
+  one tile size, cover radius, gap and label layout, and artist and song lists
+  share the same cover size and row height. Grid size scales from 80% to 140%
+  in **Preferences → Appearance**, or with `Ctrl+=` / `Ctrl+-` / `Ctrl+0`. The
+  Big Grid keeps its own full-screen scale.
+- **Keyboard and display polish.** Focus rings are visible in light and dark,
+  transitions follow the system reduced-motion setting, and action clusters,
+  row density and spacing tighten at 720 px wide. Track rows, album tiles and
+  artist rows share one set of contextual components.
+
 ## New in V1.05
 
 - **Listening history.** Musika now remembers what you play: a **History** page
@@ -195,10 +218,16 @@ not own — it can look it up on YouTube and play it without leaving the app.
 - **Lyrics** — read embedded lyrics or a same-name `.lrc` file from the player
   bar, with synced highlighting and a timing offset. Lyrics are never fetched
   online.
-- **Covers and live versions** — every album page ends with **Find covers** and
-  **Find live versions** buttons that search YouTube and open playable results.
-- **Ratings and favourites** — five stars and a heart for albums and songs, with
-  a Favourites page for loved albums, loved songs and everything rated.
+- **Contextual actions** — hover a song, album cover or artist row, or move
+  keyboard focus to it, to reveal a heart and a star that opens a rating
+  popover. The `⋯` menu button is always visible and opens the same menu as
+  right-click and the keyboard Menu key.
+- **Covers and live versions** — **Find covers** and **Find live versions** in
+  the menu for any song, album or artist search YouTube and open playable
+  results. Album pages keep the same two buttons.
+- **Ratings and favourites** — five-star ratings and a heart for albums and
+  songs, a heart for artists, and a Favourites page with Albums, Artists and
+  Songs tabs. Anything rated or favourited stays marked in every list.
 - **Big Grid** — the whole collection as a gap-free wall of covers that pans when
   the pointer reaches an edge.
 - **Mini player** — <kbd>Ctrl</kbd>+<kbd>M</kbd> for a compact window with cover,
@@ -651,7 +680,7 @@ Useful environment variables when testing:
 
 ## Version
 
-Musika **1.05**. The same version is reported in **About Musika** and in
+Musika **1.1**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

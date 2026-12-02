@@ -17,6 +17,7 @@ from ..widgets.album_tile import AlbumTile
 from ..widgets.artist_avatar import ArtistAvatar
 from ..widgets.global_search import GlobalSearch
 from ..widgets.menus import artist_menu, present_entity_menu
+from ..ui_scale import Metrics
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
 
@@ -24,10 +25,11 @@ from .common import dim_label, icon_text_button, scrolled_content, title_label, 
 class ArtistRow(Gtk.Box):
     __gtype_name__ = "MusikaArtistRow"
 
-    def __init__(self, window, library, covers):
+    def __init__(self, window, library, covers, metrics=None):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.window = window
         self.library = library
+        self.metrics = metrics or Metrics.from_config(library.config)
         self._artist = None
         self.add_css_class("artist-row")
         self.set_focusable(True)
@@ -35,8 +37,9 @@ class ArtistRow(Gtk.Box):
         self.set_margin_end(10)
         self.set_margin_top(4)
         self.set_margin_bottom(4)
+        self.set_size_request(-1, self.metrics.row_height)
 
-        self.avatar = ArtistAvatar(covers, 38)
+        self.avatar = ArtistAvatar(covers, self.metrics.row_cover)
         self.append(self.avatar)
 
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True)
@@ -147,6 +150,7 @@ class ArtistsView(Gtk.Box):
         self.win = window
         self.library = library
         self.player = player
+        self.metrics = Metrics.from_config(library.config)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         header, _ = view_header("Artists")
@@ -176,7 +180,9 @@ class ArtistsView(Gtk.Box):
         self.count_label.set_text(plural(len(artists), "artist"))
 
     def _setup(self, _factory, list_item: Gtk.ListItem) -> None:
-        list_item.set_child(ArtistRow(self.win, self.library, self.library.covers))
+        list_item.set_child(
+            ArtistRow(self.win, self.library, self.library.covers, self.metrics)
+        )
 
     def _bind(self, _factory, list_item: Gtk.ListItem) -> None:
         item = list_item.get_item()
@@ -201,6 +207,7 @@ class ArtistPage(Adw.NavigationPage):
         self.library = library
         self.player = player
         self.artist = artist
+        metrics = Metrics.from_config(library.config)
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -275,14 +282,16 @@ class ArtistPage(Adw.NavigationPage):
             album_scroll = Gtk.ScrolledWindow()
             album_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
             album_scroll.set_size_request(-1, 190)
-            strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+            strip = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=metrics.gap_x
+            )
             for album in albums:
                 strip.append(
                     AlbumTile(
                         album,
                         library.covers,
                         window.open_album,
-                        size=132,
+                        size=metrics.strip_tile,
                         window=window,
                     )
                 )

@@ -11,6 +11,7 @@ from gi.repository import Gtk, Pango
 
 from .. import radio
 from ..models import plural
+from ..ui_scale import Metrics
 from ..widgets.album_tile import CompactAlbumTile
 from ..widgets.cover import Cover
 from ..widgets.track_row import TrackList
@@ -25,6 +26,7 @@ class SearchView(Gtk.Box):
         self.win = window
         self.library = library
         self.player = player
+        self.metrics = Metrics.from_config(library.config)
 
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         header.set_margin_top(18)
@@ -38,7 +40,7 @@ class SearchView(Gtk.Box):
 
         self.album_scroll = Gtk.ScrolledWindow()
         self.album_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        self.album_scroll.set_size_request(-1, 70)
+        self.album_scroll.set_size_request(-1, self.metrics.compact_height)
         self.album_scroll.set_margin_start(24)
         self.album_scroll.set_margin_end(24)
         self.album_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -84,7 +86,13 @@ class SearchView(Gtk.Box):
             self.album_strip.remove(child)
         for album in albums:
             self.album_strip.append(
-                CompactAlbumTile(album, self.library.covers, self.win.open_album)
+                CompactAlbumTile(
+                    album,
+                    self.library.covers,
+                    self.win.open_album,
+                    width=self.metrics.compact_width,
+                    cover_size=self.metrics.compact_cover,
+                )
             )
         self.album_scroll.set_visible(bool(albums))
 
