@@ -1,0 +1,392 @@
+"""Build a ``musika-sync/1`` manifest for a device.
+
+The manifest is a pure function of the library state and the selection, apart
+from ``generated_at``. Only selected tracks are hashed. Streams, radio,
+missing files and unsupported or empty files are left out and listed under
+``excluded``; a missing cover or lyrics never fails a track.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from .. import APP_NAME, APP_VERSION
+from ..models import Track
+from . import SyncCancelled
+from .hashes import hash_for_track, sha256_file
+from .selection import Selection, select_tracks
+
+SCHEMA = "musika-sync/1"
+
+# Keep in step with scanner.AUDIO_EXTENSIONS; importing the scanner would pull
+# mutagen and GLib into every headless sync operation.
+AUDIO_EXTENSIONS = {
+    ".mp3",
+    ".m4a",
+    ".m4b",
+    ".mp4",
+    ".flac",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".wav",
+    ".wave",
+    ".wma",
+    ".aac",
+    ".aiff",
+    ".aif",
+    ".ape",
+    ".wv",
+}
+
+
+def _check_cancel(cancel: Optional[threading.Event]) -> None:
+    if cancel is not None and cancel.is_set():
+        raise SyncCancelled("sync cancelled")
+
+
+def _clean_component(value: object, fallback: str) -> str:
+    text = str(value or "")
+    text = text.replace("\x00", "").replace("/", "-").replace("\\", "-")
+    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f").strip()
+    text = text.strip(".")
+    if not text or text in (".", ".."):
+        return fallback
+    return text
+
+
+def _extension(path: Optional[str]) -> str:
+    suffix = os.path.splitext(path or "")[1].lower()
+    if not suffix:
+        return ""
+    body = suffix[1:]
+    if 1 <= len(body) <= 8 and body.isalnum():
+        return suffix
+    return ""
+
+
+def _display_path(track: Track, album_artist: str) -> str:
+    """Build a safe, relative, metadata-based path for display only."""
+    artist = _clean_component(album_artist or track.artist, "Unknown Artist")
+    album = _clean_component(track.album, "Unknown Album")
+    if track.year:
+        album_dir = f"{int(track.year)} - {album}"
+    else:
+        album_dir = album
+
+    title = _clean_component(track.title or Path(track.path or "").stem, "Unknown Track")
+    if track.track_no is not None:
+        try:
+            stem = f"{int(track.track_no):02d} - {title}"
+        except (TypeError, ValueError):
+            stem = title
+    else:
+        stem = title
+
+    parts = [artist, album_dir]
+    if track.disc_no is not None:
+        try:
+            if int(track.disc_no) > 1:
+                parts.append(f"Disc {int(track.disc_no)}")
+        except (TypeError, ValueError):
+            pass
+    parts.append(stem + _extension(track.path))
+    return "/".join(parts)
+
+
+def _unique_path(path: str, used: set[str]) -> str:
+    if path not in used:
+        used.add(path)
+        return path
+    stem, dot, suffix = path.rpartition(".")
+    if not dot:
+        stem, suffix = path, ""
+    counter = 2
+    while True:
+        candidate = f"{stem} ({counter})" + (f".{suffix}" if suffix else "")
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        counter += 1
+
+
+def _album_artists(db) -> dict[int, str]:
+    artists: dict[int, str] = {}
+    try:
+        albums = db.albums()
+    except Exception:
+        return artists
+    for album in albums:
+        if album.artist:
+            artists[int(album.id)] = album.artist
+    return artists
+
+
+def _curation_timestamps(db, ids: list[int]) -> dict[int, float]:
+    """Read per-track curation times without adding a Database method.
+
+    T1.1 owns ``db.py``; the manifest needs a read-only column it does not
+    expose on ``Track`` yet. Access stays inside the database lock.
+    """
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    try:
+        with db._lock:  # noqa: SLF001 - read-only, guarded by the DB lock
+            rows = db._conn.execute(
+                f"SELECT id, curation_updated_at FROM tracks WHERE id IN ({placeholders})",
+                tuple(ids),
+            ).fetchall()
+    except Exception:
+        return {}
+    values: dict[int, float] = {}
+    for row in rows:
+        try:
+            values[int(row[0])] = float(row[1] or 0.0)
+        except (TypeError, ValueError, IndexError):
+            continue
+    return values
+
+
+def _lrc_text(lines) -> str:
+    out = []
+    for line in lines:
+        if line.time is None:
+            continue
+        seconds = max(0.0, float(line.time))
+        minutes = int(seconds // 60)
+        remainder = seconds - minutes * 60
+        out.append(f"[{minutes:02d}:{remainder:05.2f}]{line.text}")
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def _lyrics_payload(track: Track) -> Optional[dict]:
+    try:
+        from ..lyrics import load_lyrics
+
+        local = load_lyrics(track.path)
+    except Exception:
+        local = None
+    if local:
+        lines = list(local.lines)
+        synced = _lrc_text(lines) if local.synced else ""
+        plain = "\n".join(line.text for line in lines)
+        if synced or plain:
+            return {
+                "synced": synced,
+                "plain": plain,
+                "source": local.source or "lrc",
+            }
+
+    try:
+        from ..lrclib import load_cache
+
+        record = load_cache(track)
+    except Exception:
+        record = None
+    if record is not None:
+        synced = record.synced_lyrics or ""
+        plain = record.plain_lyrics or ""
+        if synced or plain:
+            return {"synced": synced, "plain": plain, "source": "lrclib"}
+    return None
+
+
+def _exclusion(track: Track, album_artists: dict[int, str], reason: str) -> dict:
+    album_artist = album_artists.get(int(track.album_id or 0)) or track.artist or ""
+    return {"path": _display_path(track, album_artist), "reason": reason}
+
+
+def _classify(track: Track, album_artists: dict[int, str]) -> Optional[dict]:
+    """Return an exclusion entry when the track cannot be synced."""
+    if track.is_stream:
+        return _exclusion(track, album_artists, "stream")
+    if track.is_radio:
+        return _exclusion(track, album_artists, "radio")
+
+    path = track.path or ""
+    if not path:
+        return _exclusion(track, album_artists, "missing")
+    real = os.path.realpath(path)
+    try:
+        info = os.stat(real)
+    except OSError:
+        return _exclusion(track, album_artists, "missing")
+    if not stat.S_ISREG(info.st_mode):
+        return _exclusion(track, album_artists, "unsupported")
+    if _extension(path) not in AUDIO_EXTENSIONS:
+        return _exclusion(track, album_artists, "unsupported")
+    if info.st_size <= 0:
+        return _exclusion(track, album_artists, "zero_size")
+    return None
+
+
+def _track_payload(
+    db,
+    track: Track,
+    album_artists: dict[int, str],
+    curation: dict[int, float],
+    *,
+    include_art: bool,
+    include_lyrics: bool,
+    cancel: Optional[threading.Event],
+    art_hashes: dict[str, Optional[str]],
+) -> dict:
+    album_artist = album_artists.get(int(track.album_id or 0)) or track.artist or ""
+    album_artist = album_artist or "Unknown Artist"
+
+    digest = hash_for_track(db, track.path, cancel=cancel)
+    info = os.stat(os.path.realpath(track.path))
+
+    payload = {
+        "id": int(track.id),
+        "sha256": digest,
+        "size": int(info.st_size),
+        "path": _display_path(track, album_artist),
+        "title": track.title or Path(track.path).stem or "Unknown Track",
+        "artist": track.artist or "Unknown Artist",
+        "album": track.album or "Unknown Album",
+        "album_artist": album_artist,
+        "track_no": int(track.track_no) if track.track_no is not None else None,
+        "disc_no": int(track.disc_no) if track.disc_no is not None else None,
+        "year": int(track.year) if track.year is not None else None,
+        "genre": track.genre or "",
+        "duration": max(0.0, float(track.duration or 0.0)),
+        "rating": max(0, min(5, int(track.rating or 0))),
+        "favorite": bool(track.favorite),
+        "curation_updated_at": float(curation.get(int(track.id), 0.0)),
+    }
+
+    if include_art and track.art_path:
+        art_path = os.path.realpath(track.art_path)
+        if art_path not in art_hashes:
+            try:
+                art_hashes[art_path] = sha256_file(art_path, cancel=cancel)
+            except SyncCancelled:
+                raise
+            except OSError:
+                art_hashes[art_path] = None
+        art_digest = art_hashes[art_path]
+        if art_digest:
+            payload["art_sha256"] = art_digest
+
+    if include_lyrics:
+        lyrics = _lyrics_payload(track)
+        if lyrics:
+            payload["lyrics"] = lyrics
+
+    return payload
+
+
+def _playlists(db, track_hashes: dict[int, str]) -> list[dict]:
+    playlists = []
+    used_names: set[str] = set()
+    for playlist in db.playlists():
+        name = (playlist.name or "").strip() or "Playlist"
+        if name in used_names:
+            counter = 2
+            while f"{name} ({counter})" in used_names:
+                counter += 1
+            name = f"{name} ({counter})"
+        used_names.add(name)
+
+        hashes = []
+        for track in db.playlist_tracks(playlist.id):
+            digest = track_hashes.get(int(track.id))
+            if digest:
+                hashes.append(digest)
+        # Smart rules are evaluated here, once; the phone receives a static
+        # snapshot and never sees the rules. The wire payload always says
+        # smart: false, whether or not the desktop playlist is smart.
+        playlists.append({"name": name, "smart": False, "hashes": hashes})
+    return playlists
+
+
+def build_manifest(
+    db,
+    device_id: str,
+    selection: Selection,
+    *,
+    include_art: bool = True,
+    include_lyrics: bool = True,
+    cancel: Optional[threading.Event] = None,
+) -> dict:
+    """Build the ``musika-sync/1`` payload for *device_id* and *selection*."""
+    _check_cancel(cancel)
+    tracks = select_tracks(db, selection)
+    album_artists = _album_artists(db)
+    curation = _curation_timestamps(db, [int(track.id) for track in tracks])
+
+    included: list[dict] = []
+    excluded: list[dict] = []
+    used_paths: set[str] = set()
+    seen_hashes: dict[str, str] = {}
+    art_hashes: dict[str, Optional[str]] = {}
+
+    for track in tracks:
+        _check_cancel(cancel)
+        exclusion = _classify(track, album_artists)
+        if exclusion is not None:
+            excluded.append(exclusion)
+            continue
+        try:
+            payload = _track_payload(
+                db,
+                track,
+                album_artists,
+                curation,
+                include_art=include_art,
+                include_lyrics=include_lyrics,
+                cancel=cancel,
+                art_hashes=art_hashes,
+            )
+        except SyncCancelled:
+            raise
+        except OSError:
+            excluded.append(_exclusion(track, album_artists, "unreadable"))
+            continue
+
+        digest = payload["sha256"]
+        if digest in seen_hashes:
+            # Tracks are identified by content. Keep the first in stable order
+            # and skip the duplicate rather than sending the same bytes twice.
+            # `duplicate` is not one of the pinned exclusion reasons, so this
+            # is not an error report entry.
+            continue
+
+        payload["path"] = _unique_path(payload["path"], used_paths)
+        seen_hashes[digest] = payload["path"]
+        included.append(payload)
+
+    included.sort(key=lambda item: (item["path"].casefold(), item["path"], item["id"]))
+    excluded.sort(key=lambda item: (item["path"].casefold(), item["path"], item["reason"]))
+
+    counts: dict[str, int] = {}
+    for entry in excluded:
+        counts[entry["reason"]] = counts.get(entry["reason"], 0) + 1
+
+    track_hashes = {int(item["id"]): item["sha256"] for item in included}
+
+    return {
+        "schema": SCHEMA,
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "device_id": device_id,
+        "library": {"name": APP_NAME, "version": APP_VERSION},
+        "settings": {
+            "include_lyrics": bool(include_lyrics),
+            "include_art": bool(include_art),
+            "remove_missing": True,
+        },
+        "tracks": included,
+        "playlists": _playlists(db, track_hashes),
+        "excluded": excluded,
+        "exclusions": {
+            "total": len(excluded),
+            "by_reason": {key: counts[key] for key in sorted(counts)},
+        },
+    }
