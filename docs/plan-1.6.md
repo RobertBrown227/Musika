@@ -81,14 +81,18 @@ The release is judged on three things:
 | D9 | **No cloud sync, iOS, streaming, scrobbling, Android Auto or podcast/radio sync in 1.6.** |
 | D10 | **Performance budgets are release gates**, not aspirations: no sync work on the GTK main loop, Android cold start under 2 s on a mid-range device, 60 fps lists (120 Hz where available), and a 2 GB sync that survives interruption. |
 
-### Confirm before W0
+### Confirmed before W0 (2026-12-03)
 
-These are recommended defaults; change them before the first ticket if needed:
+All four defaults are confirmed and locked for 1.6:
 
 - Wi-Fi/QR rather than USB/ADB.
 - Two-way ratings/favourites/play counts rather than desktop-only curation.
 - App-managed phone storage rather than MediaStore.
 - Original files rather than an optional lossy transcode.
+
+Toolchain decision: the Android JDK 21 and command-line SDK are installed
+locally under `~/opt/jdk-21` and `~/Android/Sdk`; the APK gates are built and
+verified on this machine. `scripts/android-env.sh` documents the environment.
 
 ---
 
