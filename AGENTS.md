@@ -166,8 +166,9 @@ variables.
 - `delete_playlist` / `playlist-delete` remove a playlist only, never audio files.
   Ask the user before deleting.
 - Scanning is incremental; `--force` re-reads tags for every file (slow).
-- Metadata lives in the files. The app reads tags but never writes them;
-  `tools/library/` contains the maintenance scripts that do (see below).
+- Metadata lives in the files. The app reads tags and, since 1.3, can edit them
+  through `tagedit.py` and the tag editor; `tools/library/` remains the bulk
+  maintenance path.
 - `compilations` lists albums flagged as Various Artists compilations.
 
 ## Library maintenance tools
@@ -178,6 +179,7 @@ They are not part of the app and default to a dry run.
 | Script | Purpose |
 |---|---|
 | `audit.py [--deep]` | Health report: missing tags, art, duplicates, genre spread |
+| `ingest.py [--apply]` | Import a folder: tags, MusicBrainz match, layout, covers; rollback |
 | `dump_tags.py` | Full tag dump to JSONL (the undo log before bulk edits) |
 | `clean.py --apply` | Remove AppleDouble `._*`, `.DS_Store`, `.part`, scene cruft |
 | `tags.py --apply` | Album artist, artist aliases, track/disc/year, genre map |
@@ -188,15 +190,61 @@ They are not part of the app and default to a dry run.
 | `sync_artist_art.py --apply` | Copy that mapping into `artists.image_path` |
 | `backfill_years.py --apply` | Fill missing years from MusicBrainz / Deezer |
 | `rescan.py --force` | Full scan without the CLI's 5 minute cap |
+
+`ingest.py` is the only script that combines tagging, MusicBrainz matching,
+moving and covers for a folder outside the library. It dry-runs by default,
+writes a per-batch undo record under `~/Music-backup/ingest/<batch>/`, and
+`--rollback <batch>` restores the moves and tag values. It never deletes audio:
+duplicates are quarantined and unresolved albums stay in the source. The
+`musika-ingest` OpenCode skill wraps it; prefer the script over ad-hoc moves.
+
 - Prefer `search` + `playlist-add` over editing the database directly.
+
+## Tag editing, undo and curation backups
+
+- `src/musika/tagedit.py` is the pure tag layer (no GTK): `TagFields`,
+  `TagChange`, `read_fields`, `preview`, `apply`, `write_cover`,
+  `remove_cover`, `undo_batch` and `TagWriteError`. Writable formats are MP3,
+  FLAC, M4A/M4B/MP4, Ogg Vorbis and Opus; WAV/AIFF/APE/WMA are read-only and
+  must be refused with a clear message.
+- `None` means leave a field unchanged; `""` or `0` clears it. Writes go to a
+  temp sibling, are fsynced and `os.replace`d over the original with the mode
+  preserved. Symlinks and files outside the configured music folders are
+  refused. `preview` never writes. Covers are front-only; other pictures and
+  unrelated tags survive.
+- Every batch writes `data_dir()/backups/tag-edits/<batch>/` first:
+  `manifest.json`, `old-tags.jsonl` and `covers/` for cover edits. The manifest
+  is flushed before the first mutation. `config.json` keeps the latest batch in
+  `last_tag_undo`. `undo_batch` restores the files only; `window.py` clears the
+  pointer and starts an incremental scan so SQLite follows the restored tags.
+  A failed undo leaves the manifest intact.
+- `Database.update_track_metadata(track_id, fields)` and
+  `update_album_metadata(album_id, fields)` edit by id, keep ratings,
+  favourites, playlists and history, resolve/create artist and album rows,
+  prune orphans and recompute compilation flags. Never use `upsert_track` for
+  an edit; it is path-keyed and scan-oriented.
+- `src/musika/backup.py` writes schema `musika-curation/1`: tracks with path and
+  fingerprint, albums, artists, playlists/rules/positions and optional history.
+  Restore matches by exact path then fingerprint, previews first, and is
+  merge-first; replace is opt-in. Settings are an explicit whitelist. Never
+  export API keys, assistant sessions, music folders or the DB file. History is
+  aggregate-only (play count and last played), not raw `play_events`.
+- `widgets/tag_editor.py` is the only write route. Track/album menus and the
+  selection bar open it; streams/radio and unsupported files are refused; Apply
+  is disabled while the scanner runs. Preferences → Library owns backup,
+  restore and undo. Library Health metadata rows open the editor and never
+  write. File renaming and moving stay in `tools/library/`.
+- Safety rule: preview before apply, create the undo batch before the first
+  write, never delete or rename audio, and never overwrite a folder cover.
 
 ## Settings and library editing
 
 - `widgets/preferences.py` is the only settings UI: **Library** (folders,
-  rescan, health), **Playback** (ReplayGain, gapless, equalizer), **Visualiser**
-  (auto-advance, favourites), **Streaming** (cache limit and clearing) and
-  **Appearance** (theme, close to tray). It writes through `Config` and updates
-  the window's stateful actions so the menu stays in sync.
+  rescan, health, backup/restore/undo), **Playback** (ReplayGain, gapless,
+  equalizer), **Visualiser** (auto-advance, favourites), **Streaming** (cache
+  limit and clearing) and **Appearance** (theme, close to tray). It writes
+  through `Config` and updates the window's stateful actions so the menu stays
+  in sync.
 - `Library.remove_folder()` removes the path and starts an incremental scan.
   When the last folder is gone it calls `Database.clear_library()` instead,
   because no scan would run to prune the old rows.
@@ -207,7 +255,9 @@ They are not part of the app and default to a dry run.
 - `m3u.py` reads and writes M3U/M3U8, with paths relative to the playlist file.
 - `views/health.py` calls `Database.missing_tracks()` and
   `Database.duplicate_tracks()` on a worker thread. Removing a row only deletes
-  the database entry; files are never touched.
+  the database entry; files are never touched. The 1.3 Metadata section adds
+  missing artwork/year/genre and raw-tag disagreement advisories; rows open the
+  tag editor and never write.
 - The sleep timer lives in `window.py`; it fades `player.set_volume()`, stops,
   then restores the previous volume.
 

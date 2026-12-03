@@ -66,6 +66,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._assistant_page = None
         self._equalizer_dialog = None
         self._listening_dialog = None
+        self._tag_editor = None
         self._mini = None
         self._tray = None
         self._quitting = False
@@ -140,6 +141,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "zoom-reset": lambda: self._set_grid_scale(1.0),
             "preferences": self.open_preferences,
             "quit-app": self.quit_app,
+            "undo-tag-edit": self.undo_last_tag_edit,
         }
         for name, handler in handlers.items():
             action = Gio.SimpleAction.new(name, None)
@@ -257,6 +259,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         library_section = Gio.Menu()
         library_section.append("Add Music Folder…", "win.add-folder")
         library_section.append("Rescan Library", "win.rescan")
+        library_section.append("Undo last tag edit", "win.undo-tag-edit")
         menu.append_section(None, library_section)
 
         view_section = Gio.Menu()
@@ -579,6 +582,202 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_preferences_closed(self, *_args) -> None:
         self._preferences = None
         self._lyrics_dialog = None
+
+    # -------------------------------------------------- metadata and curation
+
+    @staticmethod
+    def _is_local_track(track) -> bool:
+        return (
+            track is not None
+            and not getattr(track, "stream_url", None)
+            and not getattr(track, "radio", False)
+        )
+
+    def _open_tag_editor(self, tracks, *, album=None) -> None:
+        """Open the one tag editor, replacing any dialog already open."""
+        from .widgets.tag_editor import TagEditorDialog
+
+        old = self._tag_editor
+        if old is not None:
+            self._tag_editor = None
+            try:
+                old.close()
+            except Exception:
+                pass
+        dialog = TagEditorDialog(self, self.library, list(tracks), album=album)
+        dialog.connect("closed", self._on_tag_editor_closed)
+        self._tag_editor = dialog
+        dialog.present(self)
+
+    def _on_tag_editor_closed(self, dialog, *_args) -> None:
+        if self._tag_editor is dialog:
+            self._tag_editor = None
+
+    def edit_track_tags(self, track) -> None:
+        """Edit the tags of one local track."""
+        if track is None:
+            return
+        if not self._is_local_track(track):
+            self.toast("Only local files can be edited")
+            return
+        self._open_tag_editor([track])
+
+    def edit_tracks_tags(self, tracks) -> None:
+        """Edit the tags of a selection, ignoring streams and radio."""
+        tracks = list(tracks or [])
+        local = [track for track in tracks if self._is_local_track(track)]
+        if not local:
+            self.toast(
+                "No tracks selected"
+                if not tracks
+                else "Only local files can be edited"
+            )
+            return
+        self._open_tag_editor(local)
+
+    def edit_album_tags(self, album) -> None:
+        """Edit album-level fields and the per-track titles of one album."""
+        if isinstance(album, int):
+            album = self.library.db.album(album)
+        if album is None:
+            self.toast("That album is no longer in the library")
+            return
+        album_id = getattr(album, "id", None)
+        if album_id is None:
+            self.toast("That album is no longer in the library")
+            return
+        try:
+            tracks = self.library.db.album_tracks(album_id)
+        except Exception:
+            tracks = []
+        local = [track for track in tracks if self._is_local_track(track)]
+        if not local:
+            self.toast(
+                "That album has no tracks to edit"
+                if not tracks
+                else "Only local files can be edited"
+            )
+            return
+        self._open_tag_editor(local, album=album)
+
+    def undo_last_tag_edit(self) -> None:
+        """Restore the last undo batch on a worker; never block the main loop."""
+        batch_id = self.library.config.get("last_tag_undo")
+        if not batch_id:
+            self.toast("No tag edit to undo")
+            return
+        from . import tagedit
+
+        def work() -> None:
+            try:
+                count = tagedit.undo_batch(batch_id)
+            except tagedit.TagWriteError as exc:
+                GLib.idle_add(self._on_undo_failed, str(exc) or "The undo failed")
+                return
+            except Exception as exc:
+                GLib.idle_add(self._on_undo_failed, str(exc) or "The undo failed")
+                return
+            GLib.idle_add(self._on_undo_done, count)
+
+        self.toast("Undoing last tag edit…")
+        threading.Thread(
+            target=work, name="musika-tag-undo", daemon=True
+        ).start()
+
+    def _on_undo_failed(self, message: str) -> bool:
+        self.toast(message)
+        return False
+
+    def _on_undo_done(self, count: int) -> bool:
+        self.library.config.set("last_tag_undo", "")
+        self._refresh_after_curation()
+        files = f"file{'s' if count != 1 else ''}"
+        scanner = getattr(self.library, "scanner", None)
+        if scanner is not None and getattr(scanner, "running", False):
+            self.toast(f"Restored {count} {files}; the next scan will refresh the library")
+            return False
+        # Undo rewrites each file, so the mtime bump lets an incremental scan
+        # re-read it and bring the database back in line with the old tags.
+        if self.library.start_scan():
+            self.toast(f"Restored {count} {files}; refreshing metadata…")
+        else:
+            self.toast(f"Restored {count} {files}")
+        return False
+
+    def _refresh_after_curation(self) -> None:
+        """Drop cached art, tell the library, and reload the affected views."""
+        covers = getattr(self.library, "covers", None)
+        if covers is not None and hasattr(covers, "clear"):
+            try:
+                covers.clear()
+            except Exception:
+                pass
+        emit = getattr(self.library, "emit", None)
+        if callable(emit):
+            try:
+                emit("changed")
+            except Exception:
+                pass
+        for name in ("home", "playlists", "favourites", "history"):
+            view = getattr(self, f"{name}_view", None)
+            if view is not None and hasattr(view, "reload"):
+                try:
+                    view.reload()
+                    self._stale_views.discard(name)
+                except Exception:
+                    pass
+        self._reload_view(self._current_view)
+
+    def export_curation(self, path):
+        """Write a curation backup and return its payload."""
+        from . import backup
+
+        try:
+            payload = backup.export_curation(
+                path,
+                include_history=True,
+                db=self.library.db,
+                config=self.library.config,
+            )
+        except Exception as exc:
+            self.toast(f"Backup failed: {exc}")
+            return None
+        counts = payload.get("counts") or {}
+        tracks = int(counts.get("tracks") or 0)
+        playlists = int(counts.get("playlists") or 0)
+        self.toast(
+            f"Backed up {tracks} track{'s' if tracks != 1 else ''} and "
+            f"{playlists} playlist{'s' if playlists != 1 else ''}"
+        )
+        return payload
+
+    def import_curation(self, path, *, replace: bool = False):
+        """Merge or replace curation and refresh every affected view."""
+        from . import backup
+
+        try:
+            report = backup.import_curation(
+                path,
+                replace=replace,
+                include_history=True,
+                db=self.library.db,
+                config=self.library.config,
+            )
+        except ValueError as exc:
+            self.toast(str(exc) or "That file is not a Musika curation backup")
+            return None
+        except Exception as exc:
+            self.toast(f"Restore failed: {exc}")
+            return None
+        self._refresh_after_curation()
+        message = (
+            f"Restored {report.matched} track"
+            f"{'s' if report.matched != 1 else ''}"
+        )
+        if report.skipped:
+            message += f", {report.skipped} skipped"
+        self.toast(message)
+        return report
 
     def apply_auto_advance(self) -> None:
         view = getattr(self, "visualizer_view", None)

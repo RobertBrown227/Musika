@@ -56,12 +56,20 @@ class FakeLibrary:
 class FakeWindow:
     def __init__(self) -> None:
         self.invalidated = 0
+        self.artists: list[int] = []
+        self.albums: list[int] = []
 
     def toast(self, _message: str) -> None:
         pass
 
     def invalidate_favourites(self) -> None:
         self.invalidated += 1
+
+    def open_artist(self, artist_id: int) -> None:
+        self.artists.append(artist_id)
+
+    def open_album(self, album_id: int) -> None:
+        self.albums.append(album_id)
 
 
 def make_row(track: Track, *, library=None, window=None) -> TrackRow:
@@ -94,6 +102,28 @@ class TrackRowTest(unittest.TestCase):
         self.assertEqual(row.actions.rating.get_rating(), 3)
         self.assertTrue(row.actions.favorite.get_active())
         self.assertFalse(row.actions.reveal.has_css_class("actions-hidden"))
+
+    def test_artist_name_opens_the_artist_page(self):
+        window = FakeWindow()
+        row = make_row(
+            Track(id=1, path="/music/a.mp3", title="A", artist="Nova", artist_id=3),
+            window=window,
+        )
+        row.artist_link.emit("clicked")
+        self.assertEqual(window.artists, [3])
+
+    def test_album_name_opens_the_album_page(self):
+        window = FakeWindow()
+        row = make_row(
+            Track(
+                id=1, path="/music/a.mp3", title="A",
+                artist="Nova", artist_id=3, album="Paper Boats", album_id=7,
+            ),
+            window=window,
+        )
+        row.subtitle_album.emit("clicked")
+        row.album_label.emit("clicked")
+        self.assertEqual(window.albums, [7, 7])
 
     def test_clear_resets_cluster(self):
         track = Track(id=1, path="/music/a.mp3", title="A", rating=5, favorite=True)

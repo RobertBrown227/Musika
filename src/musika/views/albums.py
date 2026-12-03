@@ -7,18 +7,20 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GLib", "2.0")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from ..models import Album, format_total_duration, plural
 from ..ui_scale import Metrics
 from ..widgets.actions import HoverActions
 from ..widgets.album_tile import AlbumTile, album_artist_name, compilation_badge
+from ..widgets.artist_link import ArtistLink
 from ..widgets.artwork_backdrop import ArtworkBackdrop
 from ..widgets.global_search import GlobalSearch
 from ..widgets.cover import Cover
-from ..widgets.menus import album_menu
+from ..widgets.menus import album_menu, present_entity_menu
 from ..widgets.stream_dialog import present_stream_search
 from ..widgets.track_row import TrackList
 from .common import dim_label, icon_text_button, scrolled_content, title_label, view_header
@@ -222,7 +224,14 @@ class AlbumPage(Adw.NavigationPage):
         info.append(album_title)
 
         artist_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        artist_row.append(dim_label(album_artist_name(album), "title-3"))
+        artist_link = ArtistLink(
+            self.window,
+            name=album_artist_name(album),
+            artist_id=album.artist_id,
+            ellipsize_chars=48,
+        )
+        artist_link.add_css_class("title-3")
+        artist_row.append(artist_link)
         if album.is_compilation:
             artist_row.append(compilation_badge())
         info.append(artist_row)
@@ -258,6 +267,13 @@ class AlbumPage(Adw.NavigationPage):
         info.append(buttons)
         hero.append(info)
         body.append(hero)
+
+        # Right-clicking the hero opens the same shared album menu as the
+        # overflow button, so the edit entry is reachable without hunting.
+        secondary = Gtk.GestureClick()
+        secondary.set_button(Gdk.BUTTON_SECONDARY)
+        secondary.connect("pressed", self._on_secondary_pressed)
+        hero.add_controller(secondary)
 
         divider = Gtk.Box()
         divider.add_css_class("album-divider")
@@ -337,6 +353,10 @@ class AlbumPage(Adw.NavigationPage):
         overlay.set_vexpand(True)
         toolbar.set_content(overlay)
         self.set_child(toolbar)
+
+    def _on_secondary_pressed(self, _gesture, _n, x, y) -> None:
+        menu, group = album_menu(self.album, self.window, self.library, self.player)
+        present_entity_menu(self, menu, group, x=x, y=y)
 
     def _on_rating_changed(self, _trigger, value: int) -> None:
         album = self.album

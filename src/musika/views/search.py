@@ -92,6 +92,7 @@ class SearchView(Gtk.Box):
                     self.win.open_album,
                     width=self.metrics.compact_width,
                     cover_size=self.metrics.compact_cover,
+                    window=self.win,
                 )
             )
         self.album_scroll.set_visible(bool(albums))

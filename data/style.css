@@ -516,6 +516,31 @@ popover.search-popover > contents {
   background-color: alpha(@window_fg_color, 0.07);
 }
 
+/* Artist names are links in rows, tiles and album headers. Keep them
+   visually part of the text until hovered or focused. */
+.artist-link,
+.album-link {
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  background: transparent;
+  box-shadow: none;
+  color: alpha(@window_fg_color, 0.72);
+}
+
+.artist-link:hover,
+.artist-link:focus,
+.album-link:hover,
+.album-link:focus {
+  color: @accent_color;
+  text-decoration-line: underline;
+}
+
+.artist-link-static,
+.album-link-static {
+  color: alpha(@window_fg_color, 0.62);
+}
+
 .star-rating {
   background: transparent;
 }
@@ -1000,6 +1025,71 @@ progressbar.resume-progress progress {
   color: @window_fg_color;
 }
 
+/* -------------------------------------------------------------- tag editor */
+
+/* Dialog body. The width ceiling comes from the dialog's clamp in code; this
+   class only supplies breathing room so the form never sits on the edge. */
+.tag-editor {
+  padding: 18px 18px 12px 18px;
+}
+
+/* Label/value form. Quiet labels, standard row height, and the value column
+   stays flexible — never force a width on entries here. */
+.tag-editor-fields {
+  padding: 2px 0 12px 0;
+}
+
+.tag-editor-fields label {
+  color: alpha(@window_fg_color, 0.72);
+}
+
+.tag-editor-fields entry,
+.tag-editor-fields spinbutton,
+.tag-editor-fields dropdown {
+  min-height: 34px;
+}
+
+/* Cover preview plus its Choose image / Remove cover actions. Only the
+   preview itself is sized; button icons inside the row are left alone. */
+.tag-editor-cover {
+  padding: 4px 0 10px 0;
+}
+
+.tag-editor-cover picture,
+.tag-editor-cover > image {
+  min-width: 132px;
+  min-height: 132px;
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.07);
+}
+
+/* The warning that tags are written to the files and old values kept. */
+.tag-editor-note {
+  font-size: 12px;
+  color: alpha(@window_fg_color, 0.62);
+}
+
+/* Review step: file count and the fields that will change. */
+.tag-editor-review {
+  padding: 12px 14px;
+  border: 1px solid alpha(@borders, 0.7);
+  border-radius: 12px;
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.tag-editor-review row {
+  padding: 2px 0;
+}
+
+/* ---------------------------------------------------------- library health */
+
+/* Advisory metadata rows reuse the health boxed list; they only need room to
+   wrap a long album or path subtitle on a narrow window. */
+.health-metadata-row {
+  min-height: 44px;
+  padding: 6px 2px;
+}
+
 /* ----------------------------------------------------------- reduced motion */
 
 .reduced-motion .track-row,
@@ -1015,6 +1105,11 @@ progressbar.resume-progress progress {
 .reduced-motion .collection-play,
 .reduced-motion .collection-actions,
 .reduced-motion .resume-card,
-.reduced-motion .listening-row {
+.reduced-motion .listening-row,
+.reduced-motion .tag-editor,
+.reduced-motion .tag-editor-fields,
+.reduced-motion .tag-editor-cover,
+.reduced-motion .tag-editor-review,
+.reduced-motion .health-metadata-row {
   transition: none;
 }

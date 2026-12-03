@@ -4,8 +4,11 @@ set -e
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 export PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 WEBKIT_GIR="${HOME}/.local/share/musika/webkit6/usr/lib/x86_64-linux-gnu/girepository-1.0"
-if [ -d "$WEBKIT_GIR" ] && ! find /usr/lib /usr/lib64 /usr/local/lib \
-    -path '*/girepository-1.0/WebKit-6.0.typelib' -print -quit 2>/dev/null | grep -q .; then
+if [ -d "$WEBKIT_GIR" ] \
+    && ! find /usr/lib /usr/lib64 /usr/local/lib \
+        -path '*/girepository-1.0/WebKit-6.0.typelib' -print -quit 2>/dev/null | grep -q . \
+    && ! find /usr/lib /usr/lib64 /usr/local/lib \
+        -path '*/libwebkitgtk-6.0.so.4' -print -quit 2>/dev/null | grep -q .; then
     export GI_TYPELIB_PATH="$WEBKIT_GIR${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 fi
 exec python3 -m musika "$@"

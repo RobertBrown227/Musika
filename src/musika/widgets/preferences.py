@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+from datetime import date
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
+from .. import backup
 from .. import theme
 from .. import stream
 from ..ui_scale import Metrics
@@ -86,6 +88,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         actions.add(health_row)
         page.add(actions)
 
+        page.add(self._backup_group())
         self._folders_page = page
         self._reload_folders()
         return page
@@ -277,6 +280,242 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _open_health(self, _row) -> None:
         self.close()
         self.win.show_view("health")
+
+    # --------------------------------------------------------- backup/restore
+
+    def _backup_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Backup and restore",
+            description="Ratings, favourites, playlists, history and safe settings. "
+            "Audio files are never changed.",
+        )
+
+        backup_row = Adw.ActionRow(
+            title="Back up library data…",
+            subtitle="Save curation to a JSON file",
+        )
+        backup_row.set_activatable(True)
+        backup_row.add_prefix(Gtk.Image(icon_name="document-save-symbolic"))
+        backup_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        backup_row.connect("activated", self._back_up_library)
+        group.add(backup_row)
+
+        restore_row = Adw.ActionRow(
+            title="Restore library data…",
+            subtitle="Preview a backup, then merge it or replace curation",
+        )
+        restore_row.set_activatable(True)
+        restore_row.add_prefix(Gtk.Image(icon_name="document-open-symbolic"))
+        restore_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        restore_row.connect("activated", self._restore_library)
+        group.add(restore_row)
+
+        self._undo_row = Adw.ActionRow(title="Undo last tag edit")
+        self._undo_row.add_prefix(Gtk.Image(icon_name="edit-undo-symbolic"))
+        self._undo_arrow = Gtk.Image(icon_name="go-next-symbolic")
+        self._undo_row.add_suffix(self._undo_arrow)
+        self._undo_row.connect("activated", self._confirm_undo_tags)
+        self._update_undo_row()
+        group.add(self._undo_row)
+        return group
+
+    def _update_undo_row(self) -> None:
+        row = getattr(self, "_undo_row", None)
+        if row is None:
+            return
+        available = bool(self.config.get("last_tag_undo"))
+        row.set_sensitive(available)
+        row.set_activatable(available)
+        row.set_subtitle(
+            "Restore the tags changed by the most recent edit"
+            if available
+            else "No tag edit to undo yet"
+        )
+        self._undo_arrow.set_visible(available)
+
+    def _back_up_library(self, _row) -> None:
+        dialog = Gtk.FileDialog(
+            title="Back up library data",
+            initial_name=f"musika-curation-{date.today().isoformat()}.json",
+        )
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        backup_filter = Gtk.FileFilter()
+        backup_filter.set_name("Musika curation backup (JSON)")
+        backup_filter.add_suffix("json")
+        backup_filter.add_mime_type("application/json")
+        filters.append(backup_filter)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(backup_filter)
+        dialog.save(self, None, self._on_backup_chosen)
+
+    def _on_backup_chosen(self, dialog: Gtk.FileDialog, result) -> None:
+        try:
+            file = dialog.save_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        path = file.get_path()
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            payload = self.win.export_curation(path)
+        except Exception as exc:
+            self.win.toast(f"Backup failed: {exc}")
+            return
+        if payload is None:
+            return  # window.export_curation already reported the failure
+        counts = payload.get("counts") if isinstance(payload, dict) else None
+        if not isinstance(counts, dict):
+            counts = {
+                "tracks": len(self.library.db.tracks()),
+                "playlists": len(self.library.db.playlists()),
+            }
+        tracks = int(counts.get("tracks") or 0)
+        playlists = int(counts.get("playlists") or 0)
+        self.win.toast(
+            f"Backed up {tracks:,} track{'' if tracks == 1 else 's'} and "
+            f"{playlists:,} playlist{'' if playlists == 1 else 's'}"
+        )
+
+    def _restore_library(self, _row) -> None:
+        dialog = Gtk.FileDialog(title="Restore library data")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        backup_filter = Gtk.FileFilter()
+        backup_filter.set_name("Musika curation backup (JSON)")
+        backup_filter.add_suffix("json")
+        backup_filter.add_mime_type("application/json")
+        filters.append(backup_filter)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(backup_filter)
+        dialog.open(self, None, self._on_restore_chosen)
+
+    def _on_restore_chosen(self, dialog: Gtk.FileDialog, result) -> None:
+        try:
+            file = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        path = file.get_path()
+        try:
+            preview = backup.preview_import(
+                path, db=self.library.db, config=self.config
+            )
+        except Exception as exc:
+            self.win.toast(f"Could not read the backup: {exc}")
+            return
+        self._present_restore_preview(path, preview)
+
+    def _present_restore_preview(self, path: str, preview: dict) -> None:
+        would = preview.get("would_match") or {}
+        tracks = would.get("tracks") or {}
+        playlists = would.get("playlists") or {}
+        existing = playlists.get("existing") or []
+        new = playlists.get("new") or []
+
+        total = int(tracks.get("total") or 0)
+        matched = int(tracks.get("matched") or 0)
+        unmatched = int(tracks.get("unmatched") or 0)
+        ambiguous = int(tracks.get("ambiguous") or 0)
+        body = (
+            f"{matched:,} of {total:,} tracks matched\n"
+            f"{unmatched:,} unmatched · {ambiguous:,} ambiguous\n"
+            f"Playlists: {len(existing):,} existing, {len(new):,} new\n\n"
+            "Merge keeps your current ratings, favourites and playlists and only "
+            "fills in gaps. Replace overwrites curation with the backup.\n\n"
+            "Audio files are never changed."
+        )
+
+        dialog = Adw.AlertDialog(heading="Restore library data?", body=body)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("merge", "Merge")
+        dialog.add_response("replace", "Replace")
+        dialog.set_response_appearance("replace", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("merge")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_restore_response, path)
+        dialog.present(self)
+
+    def _on_restore_response(self, _dialog, response: str, path: str) -> None:
+        if response not in ("merge", "replace"):
+            return
+        replace = response == "replace"
+        try:
+            report = self.win.import_curation(path, replace=replace)
+        except Exception as exc:
+            self.win.toast(f"Restore failed: {exc}")
+            return
+        if report is None:
+            return  # window.import_curation already reported the failure
+        self._reload_folders()
+        self._present_restore_report(report, replace)
+
+    def _present_restore_report(self, report, replace: bool) -> None:
+        def value(key: str, default=0):
+            if isinstance(report, dict):
+                return report.get(key, default)
+            return getattr(report, key, default)
+
+        body = "Library data restored."
+        if report is not None:
+            matched = int(value("matched", 0) or 0)
+            unmatched = int(value("unmatched", 0) or 0)
+            skipped = int(value("skipped", 0) or 0)
+            created = int(value("playlists_created", 0) or 0)
+            updated = int(value("playlists_updated", 0) or 0)
+            history = int(value("history_imported", 0) or 0)
+            ambiguous = len(value("ambiguous_tracks", []) or [])
+            warnings = value("warnings", []) or []
+
+            lines = [
+                f"Tracks: {matched:,} matched, {unmatched:,} unmatched, "
+                f"{skipped:,} skipped.",
+                f"Playlists: {created:,} created, {updated:,} updated.",
+            ]
+            if history:
+                lines.append(f"History: {history:,} track(s) restored.")
+            if ambiguous:
+                lines.append(
+                    f"Ambiguous tracks: {ambiguous:,} (not guessed)."
+                )
+            if warnings:
+                lines.append("")
+                lines.extend(f"• {warning}" for warning in warnings)
+            body = "\n".join(lines)
+        heading = "Restore complete (replace)" if replace else "Restore complete (merge)"
+
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("close", "Close")
+        dialog.set_default_response("close")
+        dialog.set_close_response("close")
+        dialog.present(self)
+
+    def _confirm_undo_tags(self, _row) -> None:
+        if not self.config.get("last_tag_undo"):
+            return
+        dialog = Adw.AlertDialog(
+            heading="Undo the last tag edit?",
+            body="The tag values from the most recent edit will be written back to "
+            "the audio files. Audio files are not deleted.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("undo", "Undo")
+        dialog.set_response_appearance("undo", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_undo_tags_response)
+        dialog.present(self)
+
+    def _on_undo_tags_response(self, _dialog, response: str) -> None:
+        if response != "undo":
+            return
+        try:
+            self.win.undo_last_tag_edit()
+        except Exception as exc:
+            self.win.toast(f"Undo failed: {exc}")
+            return
+        self._update_undo_row()
 
     # --------------------------------------------------------------- playback
 

@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
     "stream_cache_mb": 2048,
     "close_to_tray": True,
     "last_scan": 0,
+    "last_tag_undo": "",
     "songs_sort": "title",
     "grid_scale": 1.0,
     "milkdrop_preset": "Flexi - blame hexcollie twice",

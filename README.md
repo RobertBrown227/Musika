@@ -9,7 +9,7 @@
 GTK 4 · libadwaita · GStreamer · SQLite — no account, no telemetry, nothing to
 sign in to.
 
-**Version 1.25**
+**Version 1.3**
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![GTK](https://img.shields.io/badge/GTK-4-3584E4?logo=gtk&logoColor=white)](https://gtk.org)
@@ -25,6 +25,19 @@ Musika-Alpha is a local-first music player built for large libraries. Point it
 at a folder and it reads the tags, caches the artwork and keeps the library in
 sync. Home brings back recent listening, local mixes, playlists and live radio;
 the rest of the app stays out of the way while the music plays.
+
+## New in V1.3
+
+- **In-app tag editor** for one track, a selection or a whole album — MP3,
+  FLAC, M4A, OGG and Opus. Preview first; every batch has an undo copy.
+- **Artwork editing** — embed, replace or remove the front cover and refresh the
+  album-art cache, without overwriting an existing folder cover.
+- **Undo last tag edit** from Preferences → Library or the main menu.
+- **Back up and restore library data** — ratings, favourites, playlists, smart
+  rules, history and safe settings as JSON. Restore is previewed and
+  merge-first; replace is opt-in.
+- **Library Health metadata audit** — missing artwork, missing year or genre
+  and inconsistent album tags, with rows that open the editor. No silent fixes.
 
 ## Features
 
@@ -52,8 +65,10 @@ the rest of the app stays out of the way while the music plays.
 - Live search over songs, albums, artists, genres, playlists and radio.
 - Smart playlists with rules for genre, year, rating, favourite, play count,
   last played, date added and duration.
-- **Library Health** for missing files, byte-identical duplicates and safe file
-  relinking.
+- **Tag editing** for single tracks, selections and albums, with preview, undo
+  and embedded artwork; file renaming stays in `tools/library/`.
+- **Library Health** for missing files, byte-identical duplicates, metadata
+  gaps and safe file relinking.
 - Multi-select song lists with Play, Queue, Add to playlist and Remove.
 - Lyrics from embedded tags or a nearby `.lrc` file, with timed highlighting.
 
@@ -266,7 +281,7 @@ D-Bus and need Musika running.
 
 ## Version
 
-Musika-Alpha **1.25**. The same version is reported in **About Musika** and in
+Musika-Alpha **1.3**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License

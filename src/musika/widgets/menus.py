@@ -159,6 +159,15 @@ def track_menu(
     menu.append_section(None, more_section)
     _add_action(group, "more-like", do_more_like)
 
+    # Metadata writes are local-file only; streams and radio have no tags.
+    if not track.is_stream and not track.is_radio:
+        edit_section = Gio.Menu()
+        edit_section.append("Edit metadata…", "ctx.edit-tags")
+        menu.append_section(None, edit_section)
+        _add_action(
+            group, "edit-tags", lambda: window.edit_track_tags(track)
+        )
+
     goto = Gio.Menu()
     if track.album_id:
         goto.append("Go to album", "ctx.goto-album")
@@ -219,6 +228,13 @@ def album_menu(album, window, library, player) -> tuple[Gio.Menu, Gio.SimpleActi
         group,
         "find-live",
         lambda: _present_find(window, library, live, "Find live versions"),
+    )
+
+    edit_section = Gio.Menu()
+    edit_section.append("Edit album metadata…", "ctx.edit-album-tags")
+    menu.append_section(None, edit_section)
+    _add_action(
+        group, "edit-album-tags", lambda: window.edit_album_tags(album)
     )
 
     rating_menu = Gio.Menu()

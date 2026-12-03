@@ -56,6 +56,9 @@ class FakeWindow:
         self.opened_artists: list[int] = []
         self.playlist_refreshes = 0
         self.favourite_invalidations = 0
+        self.edited_tracks: list[Track] = []
+        self.edited_albums: list[Album] = []
+        self.edited_track_lists: list[list[Track]] = []
 
     def toast(self, message):
         self.toasts.append(message)
@@ -77,6 +80,15 @@ class FakeWindow:
 
     def invalidate_favourites(self):
         self.favourite_invalidations += 1
+
+    def edit_track_tags(self, track):
+        self.edited_tracks.append(track)
+
+    def edit_album_tags(self, album):
+        self.edited_albums.append(album)
+
+    def edit_tracks_tags(self, tracks):
+        self.edited_track_lists.append(list(tracks))
 
 
 class FakePlayer:
@@ -312,6 +324,7 @@ class MenuContentsTests(unittest.TestCase):
                 "more-like",
                 "goto-album",
                 "goto-artist",
+                "edit-tags",
             },
         )
         items = labels(menu)
@@ -323,6 +336,7 @@ class MenuContentsTests(unittest.TestCase):
             "Find covers",
             "Find live versions",
             "More like this",
+            "Edit metadata…",
             "Go to album",
             "Go to artist",
         ):
@@ -339,6 +353,42 @@ class MenuContentsTests(unittest.TestCase):
         self.assertNotIn("goto-artist", group.list_actions())
         self.assertNotIn("Go to album", labels(menu))
 
+    def test_track_menu_edit_metadata_for_local_track(self):
+        track = make_track()
+        menu, group = menus.track_menu(
+            track, self.window, self.library, self.player
+        )
+        self.assertIn("Edit metadata…", labels(menu))
+        self.assertIn("edit-tags", group.list_actions())
+        group.lookup_action("edit-tags").activate(None)
+        self.assertEqual(self.window.edited_tracks, [track])
+
+    def test_track_menu_omits_edit_for_stream_track(self):
+        track = make_track(stream_url="https://example.com/watch?v=1")
+        menu, group = menus.track_menu(
+            track, self.window, self.library, self.player
+        )
+        self.assertNotIn("Edit metadata…", labels(menu))
+        self.assertFalse(group.has_action("edit-tags"))
+
+    def test_track_menu_omits_edit_for_radio_track(self):
+        track = make_track(radio=True)
+        menu, group = menus.track_menu(
+            track, self.window, self.library, self.player
+        )
+        self.assertNotIn("Edit metadata…", labels(menu))
+        self.assertFalse(group.has_action("edit-tags"))
+
+    def test_album_menu_edit_metadata(self):
+        album = make_album()
+        menu, group = menus.album_menu(
+            album, self.window, self.library, self.player
+        )
+        self.assertIn("Edit album metadata…", labels(menu))
+        self.assertIn("edit-album-tags", group.list_actions())
+        group.lookup_action("edit-album-tags").activate(None)
+        self.assertEqual(self.window.edited_albums, [album])
+
     def test_album_menu(self):
         menu, group = menus.album_menu(
             make_album(), self.window, self.library, self.player
@@ -354,6 +404,7 @@ class MenuContentsTests(unittest.TestCase):
                 "find-live",
                 "rate",
                 "goto-artist",
+                "edit-album-tags",
             },
         )
         items = labels(menu)
@@ -364,6 +415,7 @@ class MenuContentsTests(unittest.TestCase):
             "Add album to playlist",
             "Find covers",
             "Find live versions",
+            "Edit album metadata…",
             "Rating",
             "Go to artist",
         ):

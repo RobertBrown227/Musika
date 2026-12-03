@@ -102,8 +102,12 @@ def load_maps() -> tuple[dict[str, str], dict[str, dict], dict[str, dict]]:
     if alias_path.exists():
         data = yaml.safe_load(alias_path.read_text()) or {}
         for canonical, variants in (data.get("canonical") or {}).items():
+            if not norm(canonical):
+                continue
             for variant in variants or []:
-                aliases[norm(variant)] = canonical
+                key = norm(variant)
+                if key:
+                    aliases[key] = canonical
 
     genres: dict[str, dict] = {}
     album_genres: dict[str, dict] = {}
@@ -111,13 +115,13 @@ def load_maps() -> tuple[dict[str, str], dict[str, dict], dict[str, dict]]:
     if genre_path.exists():
         data = yaml.safe_load(genre_path.read_text()) or {}
         for raw, target in (data.get("map") or {}).items():
-            if isinstance(target, dict):
+            if isinstance(target, dict) and norm(raw):
                 genres[norm(raw)] = {
                     "genre": target.get("genre") or None,
                     "subgenre": target.get("subgenre") or None,
                 }
         for album, target in (data.get("by_album") or {}).items():
-            if isinstance(target, dict):
+            if isinstance(target, dict) and norm(album):
                 album_genres[norm(album)] = {
                     "genre": target.get("genre") or None,
                     "subgenre": target.get("subgenre") or None,
@@ -180,25 +184,31 @@ def split_artist(value: str) -> str:
     return FEAT_RE.sub("", value or "").strip()
 
 
-def folder_artist(root: Path) -> str:
-    rel = root.relative_to(MUSIC_ROOT)
+def folder_artist(root: Path, music_root: Path | None = None) -> str:
+    """The artist folder above ``root``, when the tree has one."""
+    base = music_root or MUSIC_ROOT
+    try:
+        rel = root.relative_to(base)
+    except ValueError:
+        return ""
     return rel.parts[0] if len(rel.parts) > 1 else ""
 
 
-def album_folder(root: Path) -> tuple[Path, str]:
+def album_folder(root: Path, music_root: Path | None = None) -> tuple[Path, str]:
     """Return (album root, disc number) handling 'Disc 2' / 'CD1' folders.
 
     Two shapes exist in the library:
       Album/CD 1        -> the parent folder is the album
       Live Lounge 3 [Disc 1] -> the folder itself is the album, plus a disc tag
     """
+    base = music_root or MUSIC_ROOT
     match = DISC_RE.search(root.name)
     if not match:
         return root, ""
     prefix = root.name[: match.start()].strip(" -_[]()")
     if prefix:
         return root, str(int(match.group(1)))
-    if root.parent != MUSIC_ROOT:
+    if root.parent != base:
         return root.parent, str(int(match.group(1)))
     return root, ""
 
@@ -224,9 +234,17 @@ def parse_track_name(stem: str, fallback_artist: str) -> tuple[str, str, str]:
     return rest.strip(), artist, track_no
 
 
-def build_plan(root: Path, files: list[Path], aliases, genres, album_genres=None) -> AlbumPlan:
+def build_plan(
+    root: Path,
+    files: list[Path],
+    aliases,
+    genres,
+    album_genres=None,
+    music_root: Path | None = None,
+) -> AlbumPlan:
     album_genres = album_genres or {}
-    root, disc = album_folder(root)
+    base = music_root or MUSIC_ROOT
+    root, disc = album_folder(root, base)
     plan = AlbumPlan(root=root, disc=disc)
     if disc:
         plan.notes.append(f"multi-disc folder, disc {disc}")
@@ -257,8 +275,11 @@ def build_plan(root: Path, files: list[Path], aliases, genres, album_genres=None
     plan.tracks = infos
 
     # ---- album-level identity ------------------------------------------------
-    rel = root.relative_to(MUSIC_ROOT)
-    top = rel.parts[0]
+    try:
+        rel = root.relative_to(base)
+    except ValueError:
+        rel = Path(".")
+    top = rel.parts[0] if rel.parts else ""
     folder_name = root.name
     album_artist_tag = next((t.albumartist for t in infos if t.albumartist), "")
     album_tag = next((t.album for t in infos if t.album), "")
@@ -270,21 +291,30 @@ def build_plan(root: Path, files: list[Path], aliases, genres, album_genres=None
             year = m.group(1)
     plan.year = year
 
-    artist_hint = (album_artist_tag or clean_name(folder_artist(root))
-                   or (infos[0].artist if infos else ""))
+    artist_hint = (
+        album_artist_tag
+        or (infos[0].artist if infos and len({norm(t.artist) for t in infos if t.artist}) == 1 else "")
+        or clean_name(folder_artist(root, base))
+        or (infos[0].artist if infos else "")
+    )
     folder_album = YEAR_PREFIX_RE.sub("", folder_name)
     if disc:
         folder_album = DISC_RE.sub("", folder_album).strip(" -_[]()")
+        # Some rips write the disc number into the album title ("… (1)") as
+        # well as the disc tag. Treat those two discs as one album.
+        if album_tag:
+            album_tag = re.sub(r"\s*\(\s*\d+\s*\)\s*$", "", album_tag)
     album = clean_album(album_tag or folder_album, artist_hint)
     plan.album = album or folder_name
 
     distinct_artists = {norm(t.artist) for t in infos if t.artist}
+    common_artist = infos[0].artist if infos and len(distinct_artists) == 1 else ""
     looks_va = bool(re.match(r"(?i)^(va|v\.a\.|various)", clean_name(folder_name)))
     under_compilations = top.lower() == "compilations"
     tagged_va = "various" in album_artist_tag.casefold()
 
     if (under_compilations or looks_va or tagged_va
-            or norm(folder_artist(root)) in COMPILATION_ARTISTS):
+            or norm(folder_artist(root, base)) in COMPILATION_ARTISTS):
         plan.is_compilation = True
     elif not album_artist_tag and len(infos) >= 4 and len(distinct_artists) >= max(4, int(len(infos) * 0.6)):
         plan.is_compilation = True
@@ -295,7 +325,9 @@ def build_plan(root: Path, files: list[Path], aliases, genres, album_genres=None
     elif album_artist_tag:
         plan.albumartist = aliases.get(norm(album_artist_tag), album_artist_tag)
     else:
-        candidate = clean_name(folder_artist(root)) or (infos[0].artist if infos else "")
+        candidate = common_artist or clean_name(folder_artist(root, base)) or (
+            infos[0].artist if infos else ""
+        )
         plan.albumartist = aliases.get(norm(candidate), candidate) or "Unknown Artist"
         if len(distinct_artists) > 1:
             plan.notes.append(f"{len(distinct_artists)} distinct track artists")

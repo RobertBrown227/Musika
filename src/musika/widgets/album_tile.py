@@ -12,6 +12,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 
 from ..models import Album
 from .actions import HoverActions
+from .artist_link import ArtistLink
 from .cover import Cover
 from .menus import album_menu, present_entity_menu
 
@@ -124,12 +125,13 @@ class AlbumTile(Gtk.Box):
         self.title.set_max_width_chars(18)
         self.append(self.title)
 
-        self.subtitle = Gtk.Label(label=album_artist_name(album))
-        self.subtitle.add_css_class("dim-label")
+        self.subtitle = ArtistLink(
+            window,
+            name=album_artist_name(album),
+            artist_id=album.artist_id,
+            ellipsize_chars=18,
+        )
         self.subtitle.add_css_class("caption")
-        self.subtitle.set_xalign(0.0)
-        self.subtitle.set_ellipsize(Pango.EllipsizeMode.END)
-        self.subtitle.set_max_width_chars(18)
         self.append(self.subtitle)
 
         self.badges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -166,6 +168,13 @@ class AlbumTile(Gtk.Box):
         gesture = Gtk.GestureClick()
         gesture.connect("released", self._on_clicked)
         self.add_controller(gesture)
+
+        # Right-click is the expected route to the album menu; it reuses the
+        # same shared menu as the overflow button and keyboard shortcut.
+        secondary = Gtk.GestureClick()
+        secondary.set_button(Gdk.BUTTON_SECONDARY)
+        secondary.connect("pressed", self._on_secondary_pressed)
+        self.add_controller(secondary)
 
     # -- state -----------------------------------------------------------
 
@@ -222,14 +231,17 @@ class AlbumTile(Gtk.Box):
             return self._present_menu()
         return False
 
-    def _present_menu(self) -> bool:
+    def _present_menu(self, x=None, y=None) -> bool:
         if self.window is None:
             return False
         menu, group = album_menu(
             self.album, self.window, self.window.library, self.window.player
         )
-        present_entity_menu(self, menu, group)
+        present_entity_menu(self, menu, group, x=x, y=y)
         return True
+
+    def _on_secondary_pressed(self, _gesture, _n, x, y) -> None:
+        self._present_menu(x, y)
 
     # -- write-through ---------------------------------------------------
 
@@ -245,7 +257,7 @@ class AlbumTile(Gtk.Box):
         self.album = album
         self.cover.set_art(album.art_path)
         self.title.set_label(album.title)
-        self.subtitle.set_label(album_artist_name(album))
+        self.subtitle.set_artist(album_artist_name(album), album.artist_id)
         self.set_tooltip_text(f"{album.title}\n{album_artist_name(album)}")
         self._rebuild_badges()
         self.actions.set_state(favorite=album.favorite)
@@ -264,9 +276,11 @@ class CompactAlbumTile(Gtk.Box):
         *,
         width: int | None = None,
         cover_size: int | None = None,
+        window=None,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.album = album
+        self.window = window
         self.on_activate = on_activate
         if width is None:
             width = 220
@@ -287,12 +301,13 @@ class CompactAlbumTile(Gtk.Box):
         title.set_xalign(0.0)
         title.set_ellipsize(Pango.EllipsizeMode.END)
         title.set_max_width_chars(18)
-        subtitle = Gtk.Label(label=album_artist_name(album))
-        subtitle.add_css_class("dim-label")
+        subtitle = ArtistLink(
+            window,
+            name=album_artist_name(album),
+            artist_id=album.artist_id,
+            ellipsize_chars=18,
+        )
         subtitle.add_css_class("caption")
-        subtitle.set_xalign(0.0)
-        subtitle.set_ellipsize(Pango.EllipsizeMode.END)
-        subtitle.set_max_width_chars(18)
         box.append(title)
         box.append(subtitle)
         self.append(box)
@@ -302,14 +317,44 @@ class CompactAlbumTile(Gtk.Box):
         self.add_controller(keys)
 
         gesture = Gtk.GestureClick()
-        gesture.connect("released", lambda *_a: self._activate())
+        gesture.connect("released", self._on_clicked)
         self.add_controller(gesture)
+
+        secondary = Gtk.GestureClick()
+        secondary.set_button(Gdk.BUTTON_SECONDARY)
+        secondary.connect("pressed", self._on_secondary_pressed)
+        self.add_controller(secondary)
+
+    def _on_clicked(self, _gesture, _n, x, y) -> None:
+        widget = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self:
+            if isinstance(widget, (Gtk.Button, Gtk.MenuButton)):
+                return
+            widget = widget.get_parent()
+        self._activate()
+
+    def _on_secondary_pressed(self, _gesture, _n, x, y) -> None:
+        self._present_menu(x, y)
+
+    def _present_menu(self, x=None, y=None) -> bool:
+        window = self.window
+        library = getattr(window, "library", None)
+        player = getattr(window, "player", None)
+        if window is None or library is None or player is None:
+            return False
+        menu, group = album_menu(self.album, window, library, player)
+        present_entity_menu(self, menu, group, x=x, y=y)
+        return True
 
     def _activate(self) -> None:
         self.on_activate(self.album.id)
 
-    def _on_key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+    def _on_key_pressed(self, _controller, keyval, _keycode, state) -> bool:
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
             self._activate()
             return True
+        if keyval == Gdk.KEY_Menu or (
+            keyval == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK
+        ):
+            return self._present_menu()
         return False

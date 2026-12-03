@@ -16,6 +16,7 @@ from .. import recommend
 from ..models import format_duration
 from ..views.common import available_icon
 from ..palette import gradient_colors, hex_color, readable_ink
+from .artist_link import ArtistLink
 from .cover import Cover
 from .rating import FavoriteButton, StarRating
 from .seek_bar import CYAN, MAGENTA, SeekBar, _rounded
@@ -822,12 +823,13 @@ class PlayerBar(Gtk.Box):
             title.set_xalign(0.0)
             title.set_ellipsize(Pango.EllipsizeMode.END)
             title.set_max_width_chars(34)
-            artist = Gtk.Label(label=track.artist or "")
-            artist.add_css_class("dim-label")
+            artist = ArtistLink(
+                self.win,
+                name=track.artist or "",
+                artist_id=track.artist_id,
+                ellipsize_chars=34,
+            )
             artist.add_css_class("caption")
-            artist.set_xalign(0.0)
-            artist.set_ellipsize(Pango.EllipsizeMode.END)
-            artist.set_max_width_chars(34)
             info.append(title)
             info.append(artist)
             box.append(info)
@@ -917,12 +919,13 @@ class PlayerBar(Gtk.Box):
         title.set_xalign(0.0)
         title.set_ellipsize(Pango.EllipsizeMode.END)
         title.set_max_width_chars(30)
-        artist = Gtk.Label(label=track.artist or "")
-        artist.add_css_class("dim-label")
+        artist = ArtistLink(
+            self.win,
+            name=track.artist or "",
+            artist_id=track.artist_id,
+            ellipsize_chars=30,
+        )
         artist.add_css_class("caption")
-        artist.set_xalign(0.0)
-        artist.set_ellipsize(Pango.EllipsizeMode.END)
-        artist.set_max_width_chars(30)
         info.append(title)
         info.append(artist)
         row.append(info)

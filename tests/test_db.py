@@ -616,3 +616,271 @@ class RadioFavoriteTest(unittest.TestCase):
     def test_radio_favourite_rejects_an_empty_id(self):
         self.db.set_radio_favorite("", True)
         self.assertEqual(self.db.radio_favorite_ids(), set())
+
+
+class MetadataSyncTest(unittest.TestCase):
+    """Metadata edits address tracks by id and leave curation untouched."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.db.upsert_tracks(
+            [
+                make_record("/music/01 First Light.mp3", title="First Light"),
+                make_record(
+                    "/music/02 Polaris.mp3", title="Polaris", track_no=2, duration=200.0
+                ),
+                make_record(
+                    "/music/03 Drift.mp3",
+                    title="Drift",
+                    album="Static Bloom",
+                    artist="Vela",
+                    albumartist="Vela",
+                    genre="Ambient",
+                    year=2023,
+                    duration=240.0,
+                ),
+            ]
+        )
+        self.by_title = {track.title: track for track in self.db.tracks("title")}
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def _album(self, title: str):
+        return next(album for album in self.db.albums() if album.title == title)
+
+    def test_track_edit_keeps_id_curation_and_history(self):
+        track = self.by_title["First Light"]
+        playlist_id = self.db.create_playlist("Keep me")
+        self.db.add_to_playlist(playlist_id, track.id)
+        self.db.set_track_rating(track.id, 4)
+        self.db.set_track_favorite(track.id, True)
+        self.db.record_play(track.id, 200.0, completed=True)
+
+        updated = self.db.update_track_metadata(
+            track.id,
+            {
+                "title": "First Light (Edit)",
+                "artist": "Nova",
+                "album_artist": "Nova",
+                "album": "New Sky",
+                "track_no": 7,
+                "disc_no": 2,
+                "year": 2024,
+                "genre": "Synthwave",
+                "subgenre": "Retro",
+            },
+        )
+
+        self.assertEqual(updated.id, track.id)
+        self.assertEqual(updated.path, track.path)
+        self.assertEqual(updated.rating, 4)
+        self.assertTrue(updated.favorite)
+        self.assertEqual(updated.title, "First Light (Edit)")
+        self.assertEqual(updated.artist, "Nova")
+        self.assertEqual(updated.album, "New Sky")
+        self.assertEqual(updated.track_no, 7)
+        self.assertEqual(updated.disc_no, 2)
+        self.assertEqual(updated.year, 2024)
+        self.assertEqual(updated.genre, "Synthwave")
+        self.assertEqual(updated.subgenre, "Retro")
+        self.assertEqual(updated.play_count, 1)
+        self.assertEqual(self.db.playlist_tracks(playlist_id)[0].id, track.id)
+        self.assertEqual([t.id for t in self.db.recently_played()], [track.id])
+
+    def test_album_change_moves_only_the_edited_track(self):
+        first = self.by_title["First Light"]
+        polaris = self.by_title["Polaris"]
+
+        moved = self.db.update_track_metadata(polaris.id, {"album": "Southern Lights"})
+
+        self.assertEqual(moved.id, polaris.id)
+        self.assertEqual(moved.album, "Southern Lights")
+        self.assertNotEqual(moved.album_id, first.album_id)
+        old = self.db.album(first.album_id)
+        self.assertEqual(old.title, "Northern Lights")
+        self.assertEqual(old.track_count, 1)
+        self.assertEqual([t.title for t in self.db.album_tracks(first.album_id)],
+                         ["First Light"])
+
+        credited = self.db.update_track_metadata(polaris.id, {"album_artist": "Vela"})
+        self.assertEqual(credited.album, "Southern Lights")
+        self.assertEqual(self.db.album(credited.album_id).artist, "Vela")
+        self.assertIsNone(self.db.album(moved.album_id))
+
+    def test_album_metadata_updates_every_track_in_place(self):
+        album = self._album("Northern Lights")
+        self.db.set_album_rating(album.id, 5)
+        self.db.set_album_favorite(album.id, True)
+
+        affected = self.db.update_album_metadata(
+            album.id,
+            {
+                "album": "Aurora Nights",
+                "year": 2024,
+                "genre": "Dream Pop",
+                "subgenre": "Shoegaze",
+            },
+        )
+
+        self.assertEqual(affected, 2)
+        refreshed = self.db.album(album.id)
+        self.assertEqual(refreshed.title, "Aurora Nights")
+        self.assertEqual(refreshed.rating, 5)
+        self.assertTrue(refreshed.favorite)
+        self.assertEqual(refreshed.year, 2024)
+        tracks = self.db.album_tracks(album.id)
+        self.assertEqual([t.title for t in tracks], ["First Light", "Polaris"])
+        self.assertTrue(
+            all(t.year == 2024 and t.genre == "Dream Pop" for t in tracks)
+        )
+        self.assertTrue(all(t.subgenre == "Shoegaze" for t in tracks))
+
+    def test_album_metadata_merges_into_an_existing_album(self):
+        northern = self._album("Northern Lights")
+        static = self._album("Static Bloom")
+        self.db.set_album_rating(northern.id, 5)
+        self.db.set_album_rating(static.id, 2)
+        self.db.set_album_favorite(northern.id, True)
+
+        affected = self.db.update_album_metadata(
+            northern.id, {"album": "Static Bloom", "album_artist": "Vela"}
+        )
+
+        self.assertEqual(affected, 2)
+        self.assertIsNone(self.db.album(northern.id))
+        merged = self.db.album(static.id)
+        self.assertEqual(merged.title, "Static Bloom")
+        self.assertEqual(merged.track_count, 3)
+        self.assertEqual(merged.rating, 5)
+        self.assertTrue(merged.favorite)
+        self.assertEqual(merged.year, 2023)
+        self.assertEqual(
+            {t.title for t in self.db.album_tracks(static.id)},
+            {"First Light", "Polaris", "Drift"},
+        )
+
+        self.db.upsert_track(
+            make_record(
+                "/music/05 New.mp3",
+                title="New",
+                album="Static Bloom",
+                artist="Vela",
+                albumartist="Vela",
+            )
+        )
+        self.assertEqual(self.db.album(static.id).track_count, 4)
+
+    def test_empty_values_clear_and_none_leaves_alone(self):
+        track = self.by_title["First Light"]
+
+        updated = self.db.update_track_metadata(
+            track.id,
+            {
+                "title": None,
+                "artist": None,
+                "album": None,
+                "album_artist": None,
+                "genre": "",
+                "subgenre": "",
+                "year": 0,
+                "track_no": 0,
+            },
+        )
+
+        self.assertIsNone(updated.genre)
+        self.assertIsNone(updated.subgenre)
+        self.assertIsNone(updated.year)
+        self.assertIsNone(updated.track_no)
+        self.assertEqual(updated.title, "First Light")
+        self.assertEqual(updated.artist, "Aurora Fields")
+        self.assertEqual(updated.album, "Northern Lights")
+        self.assertIsNone(self.db.album(updated.album_id).year)
+
+        album_id = updated.album_id
+        self.db.update_album_metadata(album_id, {"art_path": "/covers/aurora.jpg"})
+        self.assertEqual(self.db.album(album_id).art_path, "/covers/aurora.jpg")
+        self.db.update_album_metadata(album_id, {"art_path": ""})
+        self.assertIsNone(self.db.album(album_id).art_path)
+
+    def test_orphan_cleanup_removes_unused_rows_and_is_idempotent(self):
+        vela = next(artist for artist in self.db.artists() if artist.name == "Vela")
+        static = self._album("Static Bloom")
+
+        self.db.update_track_metadata(
+            self.by_title["Drift"].id,
+            {
+                "artist": "Aurora Fields",
+                "album_artist": "Aurora Fields",
+                "album": "Northern Lights",
+            },
+        )
+        self.assertIsNone(self.db.album(static.id))
+        self.assertIsNone(self.db.artist(vela.id))
+        self.assertEqual(self._album("Northern Lights").track_count, 3)
+
+        conn = sqlite3.connect(self.db.path)
+        conn.execute("INSERT INTO artists(name) VALUES('Ghost Artist')")
+        ghost_artist = conn.execute(
+            "SELECT id FROM artists WHERE name = 'Ghost Artist'"
+        ).fetchone()[0]
+        conn.execute("INSERT INTO albums(title, artist_id) VALUES('Ghost Album', NULL)")
+        ghost_album = conn.execute(
+            "SELECT id FROM albums WHERE title = 'Ghost Album'"
+        ).fetchone()[0]
+        conn.commit()
+        conn.close()
+
+        self.db.orphan_cleanup()
+        self.assertIsNone(self.db.artist(ghost_artist))
+        self.assertIsNone(self.db.album(ghost_album))
+        self.assertEqual([a.name for a in self.db.artists()], ["Aurora Fields"])
+
+        before = self.db.stats()
+        self.db.orphan_cleanup()
+        self.assertEqual(self.db.stats(), before)
+        self.assertEqual([a.name for a in self.db.artists()], ["Aurora Fields"])
+
+    def test_compilation_flags_follow_album_and_track_artists(self):
+        self.db.upsert_track(
+            make_record(
+                "/music/04 Guest.mp3",
+                title="Guest",
+                album="Guest Mix",
+                artist="Someone",
+                albumartist="Various Artists",
+            )
+        )
+        self.db.recompute_compilations()
+        self.assertFalse(self._album("Northern Lights").is_compilation)
+        self.assertTrue(self._album("Guest Mix").is_compilation)
+
+        self.db.update_track_metadata(self.by_title["Polaris"].id, {"artist": "Vela"})
+        self.assertTrue(self._album("Northern Lights").is_compilation)
+        self.assertTrue(self._album("Guest Mix").is_compilation)
+
+        self.db.update_track_metadata(
+            self.by_title["Polaris"].id, {"artist": "Aurora Fields"}
+        )
+        self.assertFalse(self._album("Northern Lights").is_compilation)
+        self.assertTrue(self._album("Guest Mix").is_compilation)
+
+    def test_upsert_after_edits_uses_fresh_caches(self):
+        northern = self._album("Northern Lights")
+        self.db.update_album_metadata(northern.id, {"album": "Aurora Nights"})
+
+        self.db.upsert_track(
+            make_record("/music/05 New.mp3", title="New", album="Aurora Nights")
+        )
+        self.assertEqual(self._album("Aurora Nights").track_count, 3)
+        self.assertEqual(
+            len([a for a in self.db.albums() if a.title == "Aurora Nights"]), 1
+        )
+
+        self.db.upsert_track(
+            make_record("/music/01 First Light.mp3", title="First Light")
+        )
+        self.assertEqual(self._album("Northern Lights").track_count, 1)
+        self.assertEqual(self._album("Aurora Nights").track_count, 2)

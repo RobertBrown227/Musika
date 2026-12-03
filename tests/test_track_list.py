@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 import gi
 
@@ -45,8 +46,14 @@ class FakeLibrary:
 
 
 class FakeWindow:
+    def __init__(self) -> None:
+        self.edited_track_lists: list[list[Track]] = []
+
     def toast(self, _message: str) -> None:
         pass
+
+    def edit_tracks_tags(self, tracks) -> None:
+        self.edited_track_lists.append(list(tracks))
 
 
 class RecordingMenu:
@@ -130,6 +137,70 @@ class TrackListTest(unittest.TestCase):
         )
         self.assertEqual(menu.sections, [])
         self.assertFalse(group.has_action("remove"))
+
+    def test_selection_bar_has_edit_tags_button(self):
+        listing = TrackList(
+            FakeWindow(), FakeLibrary(), FakePlayer(), selectable=True
+        )
+        listing.set_tracks([Track(id=1, path="/music/a.mp3", title="A")])
+        self.assertEqual(listing._edit_button.get_label(), "Edit tags…")
+        self.assertFalse(listing._edit_button.get_sensitive())
+
+    def test_edit_tags_enabled_and_calls_window_for_local_selection(self):
+        window = FakeWindow()
+        listing = TrackList(window, FakeLibrary(), FakePlayer(), selectable=True)
+        listing.set_tracks(
+            [
+                Track(id=1, path="/music/a.mp3", title="A"),
+                Track(id=2, path="/music/b.mp3", title="B"),
+            ]
+        )
+        listing._on_check_toggled(SimpleNamespace(playlist_index=0), True)
+        listing._on_check_toggled(SimpleNamespace(playlist_index=1), True)
+        self.assertTrue(listing._edit_button.get_sensitive())
+
+        listing._edit_button.emit("clicked")
+        self.assertEqual(
+            [[track.id for track in tracks] for tracks in window.edited_track_lists],
+            [[1, 2]],
+        )
+
+    def test_edit_tags_disabled_when_selection_has_stream_or_radio(self):
+        window = FakeWindow()
+        listing = TrackList(window, FakeLibrary(), FakePlayer(), selectable=True)
+        listing.set_tracks(
+            [
+                Track(id=1, path="/music/a.mp3", title="A"),
+                Track(
+                    id=2,
+                    path="https://example.com/watch?v=1",
+                    title="Stream",
+                    stream_url="https://example.com/watch?v=1",
+                ),
+                Track(
+                    id=3,
+                    path="https://example.com/radio",
+                    title="Radio",
+                    stream_url="https://example.com/radio",
+                    radio=True,
+                ),
+            ]
+        )
+        listing._on_check_toggled(SimpleNamespace(playlist_index=0), True)
+        listing._on_check_toggled(SimpleNamespace(playlist_index=1), True)
+        self.assertFalse(listing._edit_button.get_sensitive())
+        self.assertEqual(
+            listing._edit_button.get_tooltip_text(),
+            "Only local files can be edited",
+        )
+        listing._edit_button.emit("clicked")
+        self.assertEqual(window.edited_track_lists, [])
+
+        listing._on_check_toggled(SimpleNamespace(playlist_index=1), False)
+        listing._on_check_toggled(SimpleNamespace(playlist_index=2), True)
+        self.assertFalse(listing._edit_button.get_sensitive())
+        listing._edit_button.emit("clicked")
+        self.assertEqual(window.edited_track_lists, [])
 
 
 if __name__ == "__main__":

@@ -210,6 +210,11 @@ class Database:
                 key = (row["title"].casefold(), row["artist_id"])
                 self._album_ids[key] = row["id"]
 
+    def _rebuild_caches(self) -> None:
+        self._artist_ids.clear()
+        self._album_ids.clear()
+        self._load_caches()
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -602,20 +607,232 @@ class Database:
 
         An album counts as a compilation when its album artist is Various
         Artists, or when its tracks credit more than one artist. Called after a
-        scan so retagged files are reflected without a full rescan.
+        scan or a metadata edit so retagged files are reflected without a full
+        rescan.
         """
         with self._lock:
-            self._conn.execute("UPDATE albums SET is_compilation = 0")
-            cur = self._conn.execute(
-                """
-                UPDATE albums SET is_compilation = 1
-                WHERE artist_id IN (
-                    SELECT id FROM artists WHERE name = 'Various Artists' COLLATE NOCASE
-                )
-                """
-            )
+            flagged = self._recompute_compilation_flags()
             self._conn.commit()
-            return cur.rowcount
+            return flagged
+
+    def _recompute_compilation_flags(self) -> int:
+        self._conn.execute("UPDATE albums SET is_compilation = 0")
+        cur = self._conn.execute(
+            """
+            UPDATE albums SET is_compilation = 1
+            WHERE artist_id IN (
+                SELECT id FROM artists WHERE name = 'Various Artists' COLLATE NOCASE
+            )
+               OR id IN (
+                SELECT album_id FROM tracks
+                WHERE album_id IS NOT NULL
+                GROUP BY album_id
+                HAVING COUNT(DISTINCT artist_id) > 1
+            )
+            """
+        )
+        return cur.rowcount
+
+    # --------------------------------------------------------- metadata edits
+
+    @staticmethod
+    def _metadata_text(value) -> Optional[str]:
+        return str(value).strip() or None
+
+    @staticmethod
+    def _metadata_int(value) -> Optional[int]:
+        if value is None or value == "":
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return None
+        return number or None
+
+    def update_track_metadata(self, track_id: int, fields: dict) -> Optional[Track]:
+        """Apply tag edits to one track, addressed by id rather than path.
+
+        ``None`` leaves a field unchanged; an empty string or zero clears it.
+        Rating, favourite, playlist membership and play history are untouched.
+        """
+        fields = fields or {}
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, path, artist_id, album_id, year FROM tracks WHERE id = ?",
+                (track_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            album_row = None
+            if row["album_id"] is not None:
+                album_row = self._conn.execute(
+                    "SELECT title, artist_id FROM albums WHERE id = ?", (row["album_id"],)
+                ).fetchone()
+
+            artist_id = row["artist_id"]
+            if fields.get("artist") is not None:
+                artist_id = self._get_or_create_artist(str(fields["artist"]))
+
+            album_title = album_row["title"] if album_row else "Unknown Album"
+            album_artist_id = (album_row["artist_id"] if album_row else None) or artist_id
+            if fields.get("album") is not None:
+                album_title = str(fields["album"])
+            if fields.get("album_artist") is not None:
+                name = str(fields["album_artist"]).strip()
+                album_artist_id = self._get_or_create_artist(name) if name else artist_id
+
+            year = (
+                self._metadata_int(fields["year"])
+                if fields.get("year") is not None
+                else row["year"]
+            )
+            album_id = self._get_or_create_album(album_title, album_artist_id, year)
+            if fields.get("year") is not None:
+                self._conn.execute("UPDATE albums SET year = ? WHERE id = ?", (year, album_id))
+            if fields.get("art_path") is not None:
+                art_path = str(fields["art_path"]).strip() or None
+                self._conn.execute(
+                    "UPDATE albums SET art_path = ? WHERE id = ?", (art_path, album_id)
+                )
+
+            assignments = ["artist_id = ?", "album_id = ?"]
+            values: list = [artist_id, album_id]
+            if fields.get("title") is not None:
+                assignments.append("title = ?")
+                values.append(self._metadata_text(fields["title"]) or Path(row["path"]).stem)
+            for key in ("track_no", "disc_no", "year"):
+                if fields.get(key) is not None:
+                    assignments.append(f"{key} = ?")
+                    values.append(self._metadata_int(fields[key]))
+            for key in ("genre", "subgenre"):
+                if fields.get(key) is not None:
+                    assignments.append(f"{key} = ?")
+                    values.append(self._metadata_text(fields[key]))
+            self._conn.execute(
+                f"UPDATE tracks SET {', '.join(assignments)} WHERE id = ?",
+                values + [track_id],
+            )
+
+            self._delete_orphan_rows()
+            self._rebuild_caches()
+            self._recompute_compilation_flags()
+            self._conn.commit()
+        return self.track(track_id)
+
+    def update_album_metadata(self, album_id: int, fields: dict) -> int:
+        """Apply album-level tag edits to the album and all of its tracks.
+
+        Returns the number of tracks that belonged to the album. When the new
+        title and album artist already belong to another row, the albums merge
+        into that row and the empty one is removed.
+        """
+        fields = fields or {}
+        with self._lock:
+            album = self._conn.execute(
+                "SELECT id, title, artist_id, year, art_path, rating, favorite"
+                " FROM albums WHERE id = ?",
+                (album_id,),
+            ).fetchone()
+            if album is None:
+                return 0
+
+            title = album["title"]
+            if fields.get("album") is not None:
+                title = self._metadata_text(fields["album"]) or "Unknown Album"
+            artist_id = album["artist_id"]
+            if fields.get("album_artist") is not None:
+                artist_id = self._get_or_create_artist(str(fields["album_artist"]))
+            track_count = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM tracks WHERE album_id = ?", (album_id,)
+            ).fetchone()["n"]
+
+            target = self._conn.execute(
+                "SELECT id FROM albums WHERE title = ? COLLATE NOCASE"
+                " AND artist_id IS ? AND id <> ?",
+                (title, artist_id, album_id),
+            ).fetchone()
+            if target is not None:
+                self._conn.execute(
+                    "UPDATE tracks SET album_id = ? WHERE album_id = ?",
+                    (target["id"], album_id),
+                )
+                self._conn.execute(
+                    "UPDATE albums SET year = COALESCE(year, ?),"
+                    " rating = MAX(rating, ?), favorite = MAX(favorite, ?),"
+                    " art_path = COALESCE(art_path, ?) WHERE id = ?",
+                    (
+                        album["year"],
+                        album["rating"],
+                        album["favorite"],
+                        album["art_path"],
+                        target["id"],
+                    ),
+                )
+                self._conn.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+                album_id = int(target["id"])
+            else:
+                self._conn.execute(
+                    "UPDATE albums SET title = ?, artist_id = ? WHERE id = ?",
+                    (title, artist_id, album_id),
+                )
+
+            if fields.get("year") is not None:
+                year = self._metadata_int(fields["year"])
+                self._conn.execute("UPDATE albums SET year = ? WHERE id = ?", (year, album_id))
+                self._conn.execute(
+                    "UPDATE tracks SET year = ? WHERE album_id = ?", (year, album_id)
+                )
+            if fields.get("art_path") is not None:
+                art_path = str(fields["art_path"]).strip() or None
+                self._conn.execute(
+                    "UPDATE albums SET art_path = ? WHERE id = ?", (art_path, album_id)
+                )
+            for key in ("genre", "subgenre"):
+                if fields.get(key) is not None:
+                    self._conn.execute(
+                        f"UPDATE tracks SET {key} = ? WHERE album_id = ?",
+                        (self._metadata_text(fields[key]), album_id),
+                    )
+            if fields.get("title") is not None:
+                title_value = self._metadata_text(fields["title"])
+                if title_value:
+                    self._conn.execute(
+                        "UPDATE tracks SET title = ? WHERE album_id = ?",
+                        (title_value, album_id),
+                    )
+                else:
+                    rows = self._conn.execute(
+                        "SELECT id, path FROM tracks WHERE album_id = ?", (album_id,)
+                    ).fetchall()
+                    for track_row in rows:
+                        self._conn.execute(
+                            "UPDATE tracks SET title = ? WHERE id = ?",
+                            (Path(track_row["path"]).stem, track_row["id"]),
+                        )
+
+            self._delete_orphan_rows()
+            self._rebuild_caches()
+            self._recompute_compilation_flags()
+            self._conn.commit()
+        return int(track_count)
+
+    def orphan_cleanup(self) -> None:
+        """Delete albums and artists that no track or album references."""
+        with self._lock:
+            self._delete_orphan_rows()
+            self._rebuild_caches()
+            self._conn.commit()
+
+    def _delete_orphan_rows(self) -> None:
+        self._conn.execute(
+            "DELETE FROM albums WHERE id NOT IN"
+            " (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)"
+        )
+        self._conn.execute(
+            "DELETE FROM artists WHERE id NOT IN"
+            " (SELECT artist_id FROM tracks WHERE artist_id IS NOT NULL)"
+            " AND id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)"
+        )
 
     # ------------------------------------------------------------------ writing
 

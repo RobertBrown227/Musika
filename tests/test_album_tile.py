@@ -65,9 +65,13 @@ class FakeWindow:
         self.library = FakeLibrary()
         self.player = FakePlayer()
         self.invalidations = 0
+        self.artists: list[int] = []
 
     def invalidate_favourites(self) -> None:
         self.invalidations += 1
+
+    def open_artist(self, artist_id: int) -> None:
+        self.artists.append(artist_id)
 
 
 def album(**kwargs) -> Album:
@@ -127,6 +131,14 @@ class AlbumTileTest(unittest.TestCase):
         self.assertEqual(window.library.db.favorites, [(7, True)])
         self.assertEqual(window.invalidations, 1)
         self.assertTrue(tile.album.favorite)
+
+    def test_artist_link_opens_the_artist_page(self):
+        window = FakeWindow()
+        tile = AlbumTile(
+            album(), window.library.covers, lambda _id: None, window=window
+        )
+        tile.subtitle.emit("clicked")
+        self.assertEqual(window.artists, [3])
 
     def test_compact_tile_activates_by_keyboard(self):
         seen: list[int] = []

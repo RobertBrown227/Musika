@@ -15,9 +15,12 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from ..models import Track, TrackItem
 from ..ui_scale import Metrics
 from .actions import HoverActions
+from .artist_link import AlbumLink, ArtistLink
 from .cover import Cover
 from .letter_popup import LetterPopup, index_for_scroll, initial_for
 from .menus import present_entity_menu, track_menu
+
+LOCAL_ONLY_TOOLTIP = "Only local files can be edited"
 
 
 def ellipsize(label: Gtk.Label, chars: int = 40) -> None:
@@ -76,20 +79,25 @@ class TrackRow(Gtk.Box):
         self.title = Gtk.Label(label="")
         self.title.add_css_class("body")
         ellipsize(self.title, 48)
-        self.subtitle = Gtk.Label(label="")
-        self.subtitle.add_css_class("dim-label")
-        self.subtitle.add_css_class("caption")
-        ellipsize(self.subtitle, 56)
+        self.subtitle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.artist_link = ArtistLink(window, ellipsize_chars=40)
+        self.artist_link.add_css_class("caption")
+        self.subtitle.append(self.artist_link)
+        self.subtitle_sep = Gtk.Label(label="•")
+        self.subtitle_sep.add_css_class("dim-label")
+        self.subtitle_sep.add_css_class("caption")
+        self.subtitle.append(self.subtitle_sep)
+        self.subtitle_album = AlbumLink(window, ellipsize_chars=56)
+        self.subtitle_album.add_css_class("caption")
+        self.subtitle.append(self.subtitle_album)
         info.append(self.title)
         info.append(self.subtitle)
         self.append(info)
 
-        self.album_label = Gtk.Label(label="")
-        self.album_label.add_css_class("dim-label")
+        self.album_label = AlbumLink(window, ellipsize_chars=30)
         self.album_label.add_css_class("caption")
         self.album_label.set_size_request(metrics.album_column, -1)
         self.album_label.set_visible(show_album)
-        ellipsize(self.album_label, 30)
         self.append(self.album_label)
 
         self.actions = HoverActions(14)
@@ -207,12 +215,13 @@ class TrackRow(Gtk.Box):
     def set_track(self, track: Track, number: int) -> None:
         self._track = track
         self.title.set_text(track.title or "Untitled")
-        parts = [track.artist] if track.artist else []
-        if track.album and self._show_album:
-            parts.append(track.album)
-        self.subtitle.set_text(" • ".join(parts))
-        self.subtitle.set_visible(bool(parts))
-        self.album_label.set_text(track.album or "")
+        self.artist_link.set_artist(track.artist, track.artist_id)
+        show_album = bool(track.album and self._show_album)
+        self.subtitle_album.set_album(track.album, track.album_id)
+        self.subtitle_album.set_visible(show_album)
+        self.subtitle_sep.set_visible(bool(track.artist and show_album))
+        self.subtitle.set_visible(bool(track.artist or show_album))
+        self.album_label.set_album(track.album, track.album_id)
         self.duration.set_text(track.duration_text)
         plays = int(track.play_count or 0)
         self.plays_label.set_text(f"{plays}×" if plays else "")
@@ -256,8 +265,12 @@ class TrackRow(Gtk.Box):
         self.actions.set_revealed(False)
         self.plays_label.set_visible(False)
         self.title.set_text("")
-        self.subtitle.set_text("")
-        self.album_label.set_text("")
+        self.artist_link.set_artist("", None)
+        self.subtitle_album.set_album("", None)
+        self.subtitle_album.set_visible(False)
+        self.subtitle_sep.set_visible(False)
+        self.subtitle.set_visible(False)
+        self.album_label.set_album("", None)
         self.duration.set_text("")
         self.number.set_text("")
         self.remove_css_class("playing")
@@ -389,6 +402,13 @@ class TrackList(Gtk.Box):
         queue.connect("clicked", lambda _b: self._queue_selected())
         bar.append(queue)
 
+        self._edit_button = Gtk.Button(label="Edit tags…")
+        self._edit_button.add_css_class("flat")
+        self._edit_button.set_sensitive(False)
+        self._edit_button.set_tooltip_text(LOCAL_ONLY_TOOLTIP)
+        self._edit_button.connect("clicked", lambda _b: self._edit_selected())
+        bar.append(self._edit_button)
+
         if self.playlist_id is not None:
             remove = Gtk.Button(label="Remove")
             remove.add_css_class("flat")
@@ -444,6 +464,28 @@ class TrackList(Gtk.Box):
             if count:
                 self._selection_label.set_text(f"{count} selected")
             self._selection_bar.set_reveal_child(count > 0)
+            self._refresh_edit_button()
+
+    def _selected_are_local(self, tracks=None) -> bool:
+        selected = self.selected_tracks() if tracks is None else list(tracks)
+        if not selected:
+            return False
+        return all(not track.is_stream and not track.is_radio for track in selected)
+
+    def _refresh_edit_button(self) -> None:
+        if not hasattr(self, "_edit_button"):
+            return
+        local = self._selected_are_local()
+        self._edit_button.set_sensitive(local)
+        self._edit_button.set_tooltip_text(None if local else LOCAL_ONLY_TOOLTIP)
+
+    def _edit_selected(self) -> None:
+        tracks = self.selected_tracks()
+        if not tracks or not self._selected_are_local(tracks):
+            return
+        callback = getattr(self.win, "edit_tracks_tags", None)
+        if callable(callback):
+            callback(tracks)
 
     def _play_selected(self) -> None:
         tracks = self.selected_tracks()
@@ -495,6 +537,7 @@ class TrackList(Gtk.Box):
         self._checked.clear()
         if hasattr(self, "_selection_bar"):
             self._selection_bar.set_reveal_child(False)
+            self._refresh_edit_button()
         items = [TrackItem(track) for track in self._tracks]
         self.store.splice(0, self.store.get_n_items(), items)
         if empty_title:

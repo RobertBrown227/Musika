@@ -20,6 +20,7 @@ from gi.repository import Adw, Gtk, Pango
 from .. import recommend
 from ..assistant import Assistant
 from .assistant_cards import build_card
+from .artist_link import ArtistLink
 from .cover import Cover
 
 SUGGESTION_LIMIT = 5
@@ -283,10 +284,13 @@ class ListeningDialog(Adw.Dialog):
         title.add_css_class("body")
         _ellipsize(title, 46)
         info.append(title)
-        artist = Gtk.Label(label=track.artist or "")
+        artist = ArtistLink(
+            self.win,
+            name=track.artist or "",
+            artist_id=track.artist_id,
+            ellipsize_chars=52,
+        )
         artist.add_css_class("caption")
-        artist.add_css_class("dim-label")
-        _ellipsize(artist, 52)
         info.append(artist)
         row.append(info)
 

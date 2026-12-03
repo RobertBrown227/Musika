@@ -83,6 +83,11 @@ class Player(GObject.Object):
         self._stream_token = 0
         self._stream_pending = False
         self._prefetching: set[str] = set()
+        # A restored queue starts with metadata only; the GStreamer pipeline is
+        # created on the first play. Prerolling an old track at launch is what
+        # exposed a crash in the EQ/ReplayGain filter chain.
+        self._restore_pending = False
+        self._restore_position = 0.0
 
         self._playbin = Gst.ElementFactory.make("playbin", "musika-playbin")
         if self._playbin is None:
@@ -206,6 +211,8 @@ class Player(GObject.Object):
         self._errors = 0
         self._history = []
         self._pos = max(0, min(start_index, len(self._queue) - 1))
+        self._restore_pending = False
+        self._restore_position = 0.0
         if os.environ.get("MUSIKA_DEBUG"):
             print(
                 f"Musika: play_tracks start={start_index} -> {self.current.title if self.current else None}",
@@ -221,9 +228,9 @@ class Player(GObject.Object):
         """Rebuild a saved queue paused at ``position``, without playing.
 
         Playback memory restores what was playing when the app last closed; the
-        user presses play. Only local tracks are prepared here — the caller
-        filters streams and radio. ``position`` is applied once playbin has
-        prerolled, with a single retry if the seek does not stick.
+        user presses play. The pipeline is deliberately left alone until then:
+        prerolling a restored track at launch can crash inside the EQ/ReplayGain
+        filter chain. ``position`` is applied after the first play.
         """
         tracks = [track for track in tracks if track is not None]
         if not tracks:
@@ -236,29 +243,21 @@ class Player(GObject.Object):
         self._errors = 0
         self._history = []
         self._pos = max(0, min(int(start_index), len(self._queue) - 1))
+        self._restore_pending = True
+        self._restore_position = max(0.0, float(position or 0.0))
         self._rebuild_bag()
         self.emit("queue-changed")
-        self._prepare_restored(position)
+        self._prepare_restored()
 
-    def _prepare_restored(self, position: float) -> None:
+    def _prepare_restored(self) -> None:
         track = self.current
         if track is None:
+            self._restore_pending = False
             return
         self._set_playing(False)
         self._duration = float(track.duration or 0.0)
-        if track.is_radio or track.stream_url or not os.path.exists(track.path):
-            # Nothing local to preroll; keep the row so the queue still shows.
-            self.emit("track-changed")
-            self.emit("position-changed", 0.0, self._duration)
-            return
-        self._playbin.set_state(Gst.State.READY)
-        self._playbin.set_property("uri", GLib.filename_to_uri(track.path, None))
-        self._playbin.set_property("volume", 0.0 if self._muted else self._volume)
-        self._playbin.set_state(Gst.State.PAUSED)
         self.emit("track-changed")
-        self.emit("position-changed", 0.0, self._duration)
-        if position > 0:
-            GLib.timeout_add(RESTORE_PREROLL_MS, self._restore_seek, float(position), 1)
+        self.emit("position-changed", min(self._restore_position, self._duration), self._duration)
 
     def _restore_seek(self, position: float, retries: int) -> bool:
         """Seek a restored, paused queue to its saved position."""
@@ -360,6 +359,16 @@ class Player(GObject.Object):
         if self._stream_pending:
             # The stream is still being fetched; _stream_ready starts it.
             return
+        if self._restore_pending:
+            position = self._restore_position
+            self._restore_pending = False
+            self._restore_position = 0.0
+            self._start_current()
+            if position > 0:
+                GLib.timeout_add(
+                    RESTORE_PREROLL_MS, self._restore_seek, float(position), 2
+                )
+            return
         if self.current is None:
             if self._queue:
                 self._pos = 0
@@ -382,6 +391,8 @@ class Player(GObject.Object):
         self._stream_token += 1
         self._cancel_gapless()
         self._set_loading(False)
+        self._restore_pending = False
+        self._restore_position = 0.0
         self._playbin.set_state(Gst.State.READY)
         self._set_playing(False)
         self.emit("stopped")
