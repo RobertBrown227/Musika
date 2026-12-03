@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -18,7 +19,8 @@ CREATE TABLE IF NOT EXISTS artists (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
     image_path TEXT,
-    favorite   INTEGER NOT NULL DEFAULT 0
+    favorite   INTEGER NOT NULL DEFAULT 0,
+    curation_updated_at REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS albums (
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS albums (
     release_type   TEXT,
     rating         INTEGER NOT NULL DEFAULT 0,
     favorite       INTEGER NOT NULL DEFAULT 0,
+    curation_updated_at REAL NOT NULL DEFAULT 0,
     UNIQUE (title, artist_id)
 );
 
@@ -58,7 +61,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     rg_track_peak REAL,
     rg_album_gain REAL,
     play_count INTEGER NOT NULL DEFAULT 0,
-    last_played REAL
+    last_played REAL,
+    curation_updated_at REAL NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album_id);
@@ -105,6 +109,51 @@ CREATE TABLE IF NOT EXISTS playback_state (
 CREATE TABLE IF NOT EXISTS radio_favorites (
     station_id TEXT PRIMARY KEY,
     created_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sync_devices (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    token_hash  TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    last_seen   REAL,
+    last_sync   REAL,
+    settings    TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS sync_profiles (
+    device_id   TEXT PRIMARY KEY REFERENCES sync_devices(id) ON DELETE CASCADE,
+    selection   TEXT NOT NULL DEFAULT '{}',
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_hashes (
+    path        TEXT PRIMARY KEY,
+    mtime_ns    INTEGER NOT NULL,
+    size        INTEGER NOT NULL,
+    sha256      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_reports (
+    device_id   TEXT NOT NULL REFERENCES sync_devices(id) ON DELETE CASCADE,
+    track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    play_count  INTEGER NOT NULL DEFAULT 0,
+    last_played REAL,
+    rating      INTEGER NOT NULL DEFAULT 0,
+    favorite    INTEGER NOT NULL DEFAULT 0,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (device_id, track_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id          INTEGER PRIMARY KEY,
+    device_id   TEXT NOT NULL REFERENCES sync_devices(id) ON DELETE CASCADE,
+    started_at  REAL NOT NULL,
+    finished_at REAL,
+    status      TEXT NOT NULL,
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    tracks      INTEGER NOT NULL DEFAULT 0,
+    error       TEXT
 );
 """
 
@@ -167,12 +216,14 @@ class Database:
         "artists": {
             "image_path": "TEXT",
             "favorite": "INTEGER NOT NULL DEFAULT 0",
+            "curation_updated_at": "REAL NOT NULL DEFAULT 0",
         },
         "albums": {
             "is_compilation": "INTEGER NOT NULL DEFAULT 0",
             "release_type": "TEXT",
             "rating": "INTEGER NOT NULL DEFAULT 0",
             "favorite": "INTEGER NOT NULL DEFAULT 0",
+            "curation_updated_at": "REAL NOT NULL DEFAULT 0",
         },
         "tracks": {
             "subgenre": "TEXT COLLATE NOCASE",
@@ -183,6 +234,7 @@ class Database:
             "rg_album_gain": "REAL",
             "play_count": "INTEGER NOT NULL DEFAULT 0",
             "last_played": "REAL",
+            "curation_updated_at": "REAL NOT NULL DEFAULT 0",
         },
         "playlists": {
             "smart": "INTEGER NOT NULL DEFAULT 0",
@@ -291,15 +343,16 @@ class Database:
     def set_track_rating(self, track_id: int, rating: int) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE tracks SET rating = ? WHERE id = ?",
-                (max(0, min(5, int(rating))), track_id),
+                "UPDATE tracks SET rating = ?, curation_updated_at = ? WHERE id = ?",
+                (max(0, min(5, int(rating))), time.time(), track_id),
             )
             self._conn.commit()
 
     def set_track_favorite(self, track_id: int, favorite: bool) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE tracks SET favorite = ? WHERE id = ?", (int(bool(favorite)), track_id)
+                "UPDATE tracks SET favorite = ?, curation_updated_at = ? WHERE id = ?",
+                (int(bool(favorite)), time.time(), track_id),
             )
             self._conn.commit()
 
@@ -504,24 +557,24 @@ class Database:
     def set_album_rating(self, album_id: int, rating: int) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE albums SET rating = ? WHERE id = ?",
-                (max(0, min(5, int(rating))), album_id),
+                "UPDATE albums SET rating = ?, curation_updated_at = ? WHERE id = ?",
+                (max(0, min(5, int(rating))), time.time(), album_id),
             )
             self._conn.commit()
 
     def set_album_favorite(self, album_id: int, favorite: bool) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE albums SET favorite = ? WHERE id = ?",
-                (int(bool(favorite)), album_id),
+                "UPDATE albums SET favorite = ?, curation_updated_at = ? WHERE id = ?",
+                (int(bool(favorite)), time.time(), album_id),
             )
             self._conn.commit()
 
     def set_artist_favorite(self, artist_id: int, favorite: bool) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE artists SET favorite = ? WHERE id = ?",
-                (int(bool(favorite)), artist_id),
+                "UPDATE artists SET favorite = ?, curation_updated_at = ? WHERE id = ?",
+                (int(bool(favorite)), time.time(), artist_id),
             )
             self._conn.commit()
 
@@ -1631,6 +1684,239 @@ class Database:
             self._artist_ids.clear()
             self._album_ids.clear()
             return int(removed)
+
+    # ------------------------------------------------------------------ sync
+
+    # Only these columns may be changed through update_sync_device.
+    SYNC_DEVICE_FIELDS = ("name", "token_hash", "last_seen", "last_sync", "settings")
+
+    def create_sync_device(self, name: str, token_hash: str) -> str:
+        """Create a paired device from a secret hash and return its new id."""
+        device_id = secrets.token_hex(16)
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sync_devices(id, name, token_hash, created_at, settings)"
+                " VALUES(?, ?, ?, ?, '{}')",
+                (device_id, (name or "").strip() or "Device", token_hash, time.time()),
+            )
+            self._conn.commit()
+        return device_id
+
+    def _sync_device_row(self, row: sqlite3.Row) -> dict:
+        device = dict(row)
+        try:
+            device["settings"] = json.loads(device.get("settings") or "{}")
+        except (TypeError, ValueError):
+            device["settings"] = {}
+        return device
+
+    def sync_devices(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, token_hash, created_at, last_seen, last_sync, settings"
+                " FROM sync_devices ORDER BY created_at DESC, name COLLATE NOCASE"
+            ).fetchall()
+            return [self._sync_device_row(row) for row in rows]
+
+    def sync_device(self, device_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, name, token_hash, created_at, last_seen, last_sync, settings"
+                " FROM sync_devices WHERE id = ?",
+                (device_id,),
+            ).fetchone()
+            return self._sync_device_row(row) if row is not None else None
+
+    def update_sync_device(self, device_id: str, **fields) -> None:
+        updates = []
+        values = []
+        for key, value in fields.items():
+            if key not in self.SYNC_DEVICE_FIELDS:
+                raise ValueError(f"Unknown sync device field: {key}")
+            if key == "settings" and isinstance(value, (dict, list)):
+                value = json.dumps(value)
+            updates.append(f"{key} = ?")
+            values.append(value)
+        if not updates:
+            return
+        values.append(device_id)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE sync_devices SET {', '.join(updates)} WHERE id = ?", values
+            )
+            self._conn.commit()
+
+    def delete_sync_device(self, device_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM sync_devices WHERE id = ?", (device_id,))
+            self._conn.commit()
+
+    def set_sync_selection(self, device_id: str, selection: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sync_profiles(device_id, selection, updated_at) VALUES(?, ?, ?)"
+                " ON CONFLICT(device_id) DO UPDATE SET"
+                " selection = excluded.selection, updated_at = excluded.updated_at",
+                (device_id, json.dumps(selection or {}), time.time()),
+            )
+            self._conn.commit()
+
+    def sync_selection(self, device_id: str) -> dict:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT selection FROM sync_profiles WHERE device_id = ?", (device_id,)
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            return json.loads(row["selection"] or "{}")
+        except (TypeError, ValueError):
+            return {}
+
+    def save_sync_report(self, device_id: str, reports: Sequence[dict]) -> int:
+        """Merge phone curation reports, never lowering desktop play counts."""
+        now = time.time()
+        applied = 0
+        with self._lock:
+            for report in reports:
+                try:
+                    track_id = int(report["track_id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                track = self._conn.execute(
+                    "SELECT play_count, last_played FROM tracks WHERE id = ?", (track_id,)
+                ).fetchone()
+                if track is None:
+                    continue
+
+                play_count = max(0, int(report.get("play_count") or 0))
+                last_played = report.get("last_played")
+                last_played = float(last_played) if last_played is not None else None
+                rating = max(0, min(5, int(report.get("rating") or 0)))
+                favorite = int(bool(report.get("favorite")))
+                try:
+                    updated_at = float(report.get("updated_at") or now)
+                except (TypeError, ValueError):
+                    updated_at = now
+
+                existing = self._conn.execute(
+                    "SELECT play_count, last_played, rating, favorite, updated_at"
+                    " FROM sync_reports WHERE device_id = ? AND track_id = ?",
+                    (device_id, track_id),
+                ).fetchone()
+                if existing is None:
+                    self._conn.execute(
+                        "INSERT INTO sync_reports(device_id, track_id, play_count, last_played,"
+                        " rating, favorite, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            device_id,
+                            track_id,
+                            play_count,
+                            last_played,
+                            rating,
+                            favorite,
+                            updated_at,
+                        ),
+                    )
+                else:
+                    merged_play = max(int(existing["play_count"]), play_count)
+                    merged_last = existing["last_played"]
+                    if last_played is not None and (
+                        merged_last is None or last_played > merged_last
+                    ):
+                        merged_last = last_played
+                    merged_rating = int(existing["rating"])
+                    merged_favorite = int(existing["favorite"])
+                    merged_updated = float(existing["updated_at"] or 0)
+                    if updated_at >= merged_updated:
+                        merged_rating = rating
+                        merged_favorite = favorite
+                        merged_updated = updated_at
+                    self._conn.execute(
+                        "UPDATE sync_reports SET play_count = ?, last_played = ?, rating = ?,"
+                        " favorite = ?, updated_at = ?"
+                        " WHERE device_id = ? AND track_id = ?",
+                        (
+                            merged_play,
+                            merged_last,
+                            merged_rating,
+                            merged_favorite,
+                            merged_updated,
+                            device_id,
+                            track_id,
+                        ),
+                    )
+
+                desktop_play = max(int(track["play_count"] or 0), play_count)
+                desktop_last = track["last_played"]
+                if last_played is not None and (
+                    desktop_last is None or last_played > desktop_last
+                ):
+                    desktop_last = last_played
+                self._conn.execute(
+                    "UPDATE tracks SET play_count = ?, last_played = ? WHERE id = ?",
+                    (desktop_play, desktop_last, track_id),
+                )
+                applied += 1
+            self._conn.commit()
+        return applied
+
+    def sync_report(self, device_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id, track_id, play_count, last_played, rating, favorite,"
+                " updated_at FROM sync_reports WHERE device_id = ? ORDER BY track_id",
+                (device_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def record_sync_run(
+        self,
+        device_id: str,
+        status: str,
+        *,
+        bytes_sent=0,
+        tracks=0,
+        error="",
+    ) -> int:
+        now = time.time()
+        finished_at = None if status == "running" else now
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO sync_runs(device_id, started_at, finished_at, status, bytes,"
+                " tracks, error) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (
+                    device_id,
+                    now,
+                    finished_at,
+                    status,
+                    max(0, int(bytes_sent)),
+                    max(0, int(tracks)),
+                    error or None,
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def sync_hashes(self) -> dict[str, tuple[int, int, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT path, mtime_ns, size, sha256 FROM sync_hashes"
+            ).fetchall()
+            return {
+                row["path"]: (int(row["mtime_ns"]), int(row["size"]), row["sha256"])
+                for row in rows
+            }
+
+    def set_sync_hash(self, path: str, mtime_ns: int, size: int, sha256: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sync_hashes(path, mtime_ns, size, sha256) VALUES(?, ?, ?, ?)"
+                " ON CONFLICT(path) DO UPDATE SET mtime_ns = excluded.mtime_ns,"
+                " size = excluded.size, sha256 = excluded.sha256",
+                (path, int(mtime_ns), int(size), sha256),
+            )
+            self._conn.commit()
 
     def missing_tracks(self) -> list[Track]:
         """Tracks whose files have disappeared since the last scan."""
