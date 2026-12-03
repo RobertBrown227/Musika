@@ -60,6 +60,9 @@ DEFAULTS: dict[str, Any] = {
     "window_width": 1180,
     "window_height": 760,
     "window_maximized": False,
+    "sync_start_on_launch": False,
+    "sync_allow_pairing": True,
+    "sync_port": 0,
 }
 
 

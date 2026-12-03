@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Sync talks plain HTTP to a desktop on the local network.
+
+    Limitation: Android's network security config matches hostnames (including
+    literal IP addresses), not CIDR ranges. There is no way to express "only
+    10/8, 172.16/12, 192.168/16 and link-local" here, and the LAN address is
+    only discovered at pairing time from the QR code. Cleartext is therefore
+    enabled in the base config and the sync client is responsible for rejecting
+    non-private hosts (localhost, RFC 1918, RFC 4193, 169.254/16) before making
+    a request. No internet host should ever be contacted over HTTP.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -55,6 +55,33 @@ NAV_ITEMS = (
     ("health", "Library Health", "dialog-warning-symbolic"),
 )
 
+PAIRING_DISABLED_MESSAGE = (
+    "New phone pairing is turned off — enable “Allow new pairing” in "
+    "Preferences → Library."
+)
+
+
+def should_start_sync_on_launch(config, device_count) -> bool:
+    """Start-on-launch is opt-in and only meaningful once a phone is paired."""
+    try:
+        enabled = bool(config.get("sync_start_on_launch", False))
+    except Exception:
+        return False
+    try:
+        count = int(device_count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return enabled and count > 0
+
+
+def configured_sync_port(config) -> int:
+    """The persisted port, or 0 (random) when it is missing or invalid."""
+    try:
+        port = int(config.get("sync_port", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return port if port == 0 or 1024 <= port <= 65535 else 0
+
 
 class MusikaWindow(Adw.ApplicationWindow):
     __gtype_name__ = "MusikaWindow"
@@ -80,6 +107,8 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._sleep_volume = None
         self._sleep_track_handler = 0
         self._sync_server = None
+        self._sync_launch_queued = False
+        self._sync_launch_attempted = False
 
         config = library.config
         self.set_default_size(
@@ -100,6 +129,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self.library.connect("error", lambda _lib, message: self.toast(message))
         self.player.connect("error", lambda _p, message: self.toast(message))
         self.connect("close-request", self._on_close)
+        self.connect("realize", self._on_sync_realize)
 
         if config.get("window_maximized"):
             self.maximize()
@@ -606,14 +636,22 @@ class MusikaWindow(Adw.ApplicationWindow):
         server = getattr(self, "_sync_server", None)
         return bool(server is not None and getattr(server, "running", False))
 
+    def sync_allow_pairing(self) -> bool:
+        """Whether the Devices pairing entry point may issue a new code."""
+        try:
+            return bool(self.library.config.get("sync_allow_pairing", True))
+        except Exception:
+            return True
+
     def start_sync_server(self):
         """Start the sync server. Only call this from a worker thread."""
         server = self.get_sync_server()
         if not server.running:
-            server.start()
+            server.start(port=configured_sync_port(self.library.config))
         return server
 
     def stop_sync_server(self) -> None:
+        """Stop the server if it is running; safe to call more than once."""
         server = getattr(self, "_sync_server", None)
         if server is not None and getattr(server, "running", False):
             try:
@@ -621,7 +659,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
-    def ensure_sync_server(self, on_ready=None) -> None:
+    def start_sync_server_async(self, on_ready=None) -> None:
         """Start the server off the GTK loop and call ``on_ready(server, error)``."""
         server = self.get_sync_server()
         if server.running:
@@ -631,7 +669,7 @@ class MusikaWindow(Adw.ApplicationWindow):
 
         def work() -> None:
             try:
-                server.start()
+                self.start_sync_server()
             except Exception as exc:
                 error = str(exc) or "Could not start the sync server"
                 GLib.idle_add(self._sync_server_ready, on_ready, None, error)
@@ -642,12 +680,75 @@ class MusikaWindow(Adw.ApplicationWindow):
             target=work, name="musika-sync-server-start", daemon=True
         ).start()
 
+    def ensure_sync_server(self, on_ready=None) -> None:
+        """Pairing entry point: enforce the pairing switch, then start the server."""
+        if not self.sync_allow_pairing():
+            if on_ready is not None:
+                self._sync_server_ready(on_ready, None, PAIRING_DISABLED_MESSAGE)
+            return
+        self.start_sync_server_async(on_ready)
+
+    def stop_sync_server_async(self, on_done=None) -> None:
+        """Stop the server on a worker and call ``on_done()`` on the main loop."""
+        server = getattr(self, "_sync_server", None)
+        if server is None or not getattr(server, "running", False):
+            if on_done is not None:
+                GLib.idle_add(self._sync_stop_done, on_done)
+            return
+
+        def work() -> None:
+            try:
+                self.stop_sync_server()
+            finally:
+                GLib.idle_add(self._sync_stop_done, on_done)
+
+        threading.Thread(
+            target=work, name="musika-sync-server-stop", daemon=True
+        ).start()
+
     def _sync_server_ready(self, on_ready, server, error: str) -> bool:
         if on_ready is not None:
             try:
                 on_ready(server, error)
             except Exception:
                 pass
+        return False
+
+    def _sync_stop_done(self, on_done) -> bool:
+        if on_done is not None:
+            try:
+                on_done()
+            except Exception:
+                pass
+        return False
+
+    # --------------------------------------------------- launch sync lifecycle
+
+    def _on_sync_realize(self, *_args) -> None:
+        if self._sync_launch_queued:
+            return
+        self._sync_launch_queued = True
+        GLib.idle_add(self._maybe_start_sync_on_launch)
+
+    def _maybe_start_sync_on_launch(self) -> bool:
+        """Start once after the window is realised when the user opted in."""
+        if self._sync_launch_attempted:
+            return False
+        self._sync_launch_attempted = True
+        if getattr(self, "_quitting", False):
+            return False
+        try:
+            devices = len(self.library.db.sync_devices() or [])
+        except Exception:
+            devices = 0
+        if not should_start_sync_on_launch(self.library.config, devices):
+            return False
+        self.start_sync_server_async(self._on_launch_sync_ready)
+        return False
+
+    def _on_launch_sync_ready(self, _server, error: str) -> bool:
+        if error:
+            self.toast(f"Could not start the sync server: {error}")
         return False
 
     # -------------------------------------------------- metadata and curation

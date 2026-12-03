@@ -67,6 +67,7 @@ class FakeServer:
     def __init__(self, running: bool = True) -> None:
         self.running = running
         self.starts = 0
+        self.cancel_calls = 0
         self.name = "Studio"
         self.address = ("127.0.0.1", 8731)
         self.port = 8731
@@ -75,6 +76,9 @@ class FakeServer:
         self.starts += 1
         self.running = True
         return self.address
+
+    def cancel(self) -> None:
+        self.cancel_calls += 1
 
 
 class FakeDB:
@@ -289,6 +293,7 @@ class DevicesViewTest(unittest.TestCase):
         card.playlists_list.toggle(11, True)
         card.albums_list.toggle(21, True)
         card.artists_list.toggle(31, True)
+        card.flush_pending()
 
         payload = db.selections["dev-one"]
         self.assertEqual(
@@ -303,6 +308,7 @@ class DevicesViewTest(unittest.TestCase):
         self.assertEqual(card.summary_label.get_text(), "1 playlist • 1 album • 1 artist")
 
         card.set_mode("all")
+        card.flush_pending()
         self.assertEqual(db.selections["dev-one"]["all_tracks"], True)
 
     def test_device_flag_is_saved_to_settings(self):
@@ -312,6 +318,7 @@ class DevicesViewTest(unittest.TestCase):
         card = view._cards["dev-one"]
         card.auto_switch.set_active(True)
         card.art_switch.set_active(False)
+        card.flush_pending()
         saved = db.devices[0]["settings"]
         self.assertTrue(saved.get("auto_sync"))
         self.assertFalse(saved.get("include_art"))

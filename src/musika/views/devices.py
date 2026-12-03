@@ -22,7 +22,13 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
 from ..models import plural
+from ..sync import SyncCancelled
 from ..sync.selection import Selection, select_tracks, storage_estimate
+from ..widgets.sync_progress import (
+    ProgressCoalescer,
+    SyncProgressView,
+    format_bytes,
+)
 from .common import (
     available_icon,
     dim_label,
@@ -47,24 +53,6 @@ DEFAULT_FLAGS = {
 
 
 # ------------------------------------------------------------------ helpers
-
-
-def format_bytes(value: object) -> str:
-    """Human size for the storage bar and the selection estimate."""
-    try:
-        number = max(0, int(value or 0))
-    except (TypeError, ValueError):
-        number = 0
-    if number < 1000:
-        return f"{number} B"
-    size = float(number)
-    for unit in ("KB", "MB", "GB", "TB"):
-        size /= 1000.0
-        if size < 1000.0 or unit == "TB":
-            if size >= 100:
-                return f"{size:.0f} {unit}"
-            return f"{size:.1f} {unit}"
-    return f"{number} B"
 
 
 def relative_time(timestamp: Optional[float], now: Optional[float] = None) -> str:
@@ -340,6 +328,8 @@ class DeviceCard(Gtk.Box):
 
     __gtype_name__ = "MusikaDeviceCard"
 
+    PERSIST_DELAY_MS = 400
+
     def __init__(self, view, device: dict, options: dict, selection: Selection,
                  last_run: Optional[dict] = None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -352,6 +342,9 @@ class DeviceCard(Gtk.Box):
         self.last_run = last_run
         self.online = is_online(device, view.server_running())
         self._persisting = True
+        self._persist_source = 0
+        self._pending_selection: Optional[Selection] = None
+        self._pending_settings: Optional[dict] = None
 
         self.add_css_class("card")
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -368,6 +361,8 @@ class DeviceCard(Gtk.Box):
 
         self.last_sync_label = dim_label("", "caption")
         body.append(self.last_sync_label)
+        self.last_run_label = dim_label("", "caption")
+        body.append(self.last_run_label)
         self._update_last_sync()
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -393,9 +388,18 @@ class DeviceCard(Gtk.Box):
         self.remove_button.connect("clicked", lambda _b: self.view.confirm_remove(self.device))
         actions.append(self.remove_button)
         body.append(actions)
+
+        self.progress = SyncProgressView(
+            on_cancel=lambda: self.view.cancel_sync(self.device_id)
+        )
+        root = _music_root(self.library)
+        if root:
+            self.progress.set_root(root)
+        body.append(self.progress)
         self._update_sync_button()
 
-        body.append(self._build_flags())
+        self.flags_box = self._build_flags()
+        body.append(self.flags_box)
         body.append(self._build_selection(options))
 
         self._persisting = True
@@ -407,6 +411,9 @@ class DeviceCard(Gtk.Box):
         self._update_mode_sensitivity()
         self._update_summary()
         self.view.request_estimate(self, selection)
+
+    def _music_root(self) -> Optional[str]:
+        return _music_root(self.library)
 
     # ------------------------------------------------------------- construction
 
@@ -529,6 +536,9 @@ class DeviceCard(Gtk.Box):
         box.append(self.summary_label)
         self.estimate_label = dim_label("", "caption")
         box.append(self.estimate_label)
+        self.removal_label = dim_label("", "caption")
+        self.removal_label.set_wrap(True)
+        box.append(self.removal_label)
 
         self.sections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.playlists_list = SelectionList(
@@ -570,6 +580,53 @@ class DeviceCard(Gtk.Box):
             error = str(self.last_run.get("error") or "unknown error")
             text += f" • Last attempt failed: {error}"
         self.last_sync_label.set_text(text)
+        self._update_last_report()
+
+    def _update_last_report(self) -> None:
+        """Render the ``sync_runs`` row: relative time, status, size."""
+        run = self.last_run
+        if not isinstance(run, dict) or not run:
+            self.last_run_label.set_text("No sync runs yet")
+            return
+        status = str(run.get("status") or "unknown").lower()
+        status_text = {
+            "ok": "succeeded",
+            "failed": "failed",
+            "cancelled": "cancelled",
+            "running": "running",
+        }.get(status, status)
+        when = run.get("finished_at") or run.get("started_at")
+        pieces = [f"Last run: {status_text} {relative_time(when)}"]
+        tracks = int(run.get("tracks") or 0)
+        if tracks:
+            pieces.append(plural(tracks, "file"))
+        size = int(run.get("bytes") or 0)
+        if size:
+            pieces.append(format_bytes(size))
+        error = str(run.get("error") or "").strip()
+        if error and status != "ok":
+            pieces.append(error)
+        self.last_run_label.set_text(" • ".join(pieces))
+
+    def set_last_run(self, run: Optional[dict]) -> None:
+        self.last_run = run
+        self._update_last_report()
+
+    def note_sync_complete(self, result: dict) -> None:
+        """Update the card from a successful run without rebuilding the page."""
+        now = time.time()
+        self.device["last_sync"] = now
+        self._update_last_sync()
+        self.set_last_run(
+            {
+                "status": "ok",
+                "started_at": self.progress._started_at,
+                "finished_at": now,
+                "bytes": int(result.get("bytes_sent") or 0),
+                "tracks": int(result.get("tracks") or 0),
+                "error": None,
+            }
+        )
 
     def _update_sync_button(self, syncing: bool = False) -> None:
         enabled = self.online and not syncing
@@ -588,6 +645,28 @@ class DeviceCard(Gtk.Box):
 
     def set_syncing(self, syncing: bool) -> None:
         self._update_sync_button(syncing)
+        # Nothing that changes what is being sent may be touched mid-run.
+        self.remove_button.set_sensitive(not syncing)
+        self.flags_box.set_sensitive(not syncing)
+        self.sections.set_sensitive(not syncing and self.selected_radio.get_active())
+        self.all_radio.set_sensitive(not syncing)
+        self.selected_radio.set_sensitive(not syncing)
+        if syncing:
+            self.flush_pending()
+            self.progress.reset()
+            self.progress.set_visible(True)
+
+    def begin_progress(self, plan: Optional[dict] = None) -> None:
+        """Seed the progress totals from a plan before transfer starts."""
+        if not isinstance(plan, dict):
+            return
+        storage = plan.get("storage") if isinstance(plan.get("storage"), dict) else {}
+        try:
+            total = int(storage.get("add_bytes") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        self.progress.set_totals(bytes_total=total)
+        self.set_removal_preview(plan)
 
     def _update_mode_sensitivity(self) -> None:
         selected = self.selected_radio.get_active()
@@ -614,30 +693,79 @@ class DeviceCard(Gtk.Box):
         if self._persisting:
             return
         self._update_mode_sensitivity()
-        self._persist_selection()
+        self._queue_selection()
 
     def _on_choices_changed(self) -> None:
         if self._persisting:
             return
-        self._persist_selection()
+        self._queue_selection()
+
+    def _queue_selection(self) -> None:
+        """Merge checkbox changes and write once after the debounce."""
+        self.selection = self._current_selection()
+        self._update_summary()
+        self._pending_selection = self.selection
+        self._schedule_persist()
+
+    def _schedule_persist(self) -> None:
+        if self._persisting:
+            return
+        if self._persist_source:
+            try:
+                GLib.source_remove(self._persist_source)
+            except Exception:
+                pass
+        self._persist_source = GLib.timeout_add(
+            DeviceCard.PERSIST_DELAY_MS, self._flush_pending_source
+        )
+
+    def _flush_pending_source(self) -> bool:
+        self._persist_source = 0
+        self.flush_pending()
+        return False
+
+    def flush_pending(self) -> None:
+        """Write any selection/settings change immediately."""
+        if self._persist_source:
+            try:
+                GLib.source_remove(self._persist_source)
+            except Exception:
+                pass
+            self._persist_source = 0
+        selection, settings = self._pending_selection, self._pending_settings
+        self._pending_selection = None
+        self._pending_settings = None
+        if selection is not None:
+            try:
+                self.library.db.set_sync_selection(
+                    self.device_id, selection.as_dict()
+                )
+            except Exception as exc:  # a failed save must not break the page
+                self.view.win.toast(f"Could not save the selection: {exc}")
+        if settings is not None:
+            try:
+                self.library.db.update_sync_device(
+                    self.device_id, settings=settings
+                )
+            except Exception as exc:
+                self.view.win.toast(f"Could not save device settings: {exc}")
+        if selection is not None or settings is not None:
+            self.view.request_estimate(self, self.selection)
+            self.view.request_plan(self, self.selection)
 
     def _persist_selection(self) -> None:
+        """Compatibility path: save the current selection synchronously."""
         self.selection = self._current_selection()
-        try:
-            self.library.db.set_sync_selection(
-                self.device_id, self.selection.as_dict()
-            )
-        except Exception as exc:  # a failed save must not break the page
-            self.view.win.toast(f"Could not save the selection: {exc}")
         self._update_summary()
-        self.view.request_estimate(self, self.selection)
+        self._pending_selection = self.selection
+        self.flush_pending()
 
     def set_mode(self, mode: str) -> None:
         """Switch between ``all`` and ``selected``; used by the UI and tests."""
         button = self.all_radio if mode == "all" else self.selected_radio
         if button.get_active():
             self._update_mode_sensitivity()
-            self._persist_selection()
+            self._queue_selection()
         else:
             button.set_active(True)
 
@@ -647,10 +775,8 @@ class DeviceCard(Gtk.Box):
         if self._persisting:
             return
         self.settings[key] = bool(value)
-        try:
-            self.library.db.update_sync_device(self.device_id, settings=self.settings)
-        except Exception as exc:
-            self.view.win.toast(f"Could not save device settings: {exc}")
+        self._pending_settings = dict(self.settings)
+        self._schedule_persist()
 
     # --------------------------------------------------------------- estimate
 
@@ -673,6 +799,40 @@ class DeviceCard(Gtk.Box):
                     min(1.0, max(0.0, projected / numbers["total"]))
                 )
 
+    # --------------------------------------------------------------- preview
+
+    def set_removal_preview(self, plan: Optional[dict]) -> None:
+        """Show what a sync would delete from the phone, from ``plan()``."""
+        if not isinstance(plan, dict):
+            self.removal_label.set_text("Checking what will change…")
+            return
+        counts = plan.get("counts") if isinstance(plan.get("counts"), dict) else {}
+        storage = plan.get("storage") if isinstance(plan.get("storage"), dict) else {}
+        remove = int(counts.get("remove") or 0)
+        try:
+            remove_bytes = int(storage.get("remove_bytes") or 0)
+        except (TypeError, ValueError):
+            remove_bytes = 0
+        if remove:
+            text = (
+                f"Will remove {plural(remove, 'file')} • "
+                f"{format_bytes(remove_bytes)} from the phone"
+            )
+        else:
+            text = "Nothing will be removed from the phone"
+        conflicts = int(counts.get("conflict") or 0)
+        if conflicts:
+            text += f" • {plural(conflicts, 'conflict')}"
+        self.removal_label.set_text(text)
+
+    # ---------------------------------------------------------------- progress
+
+    def update_progress(self, progress: dict) -> None:
+        self.progress.update_from_main(progress)
+
+    def set_result(self, report: Optional[dict]) -> None:
+        self.progress.set_result(report)
+
 
 # ------------------------------------------------------------------ the page
 
@@ -693,6 +853,10 @@ class DevicesView(Gtk.Box):
         self._managers: dict[str, object] = {}
         self._estimate_tokens: dict[str, int] = {}
         self._estimate_cache: dict[tuple, dict] = {}
+        self._plan_tokens: dict[str, int] = {}
+        self._plan_cache: dict[tuple, dict] = {}
+        self._cancels: dict[str, threading.Event] = {}
+        self._coalescers: dict[str, ProgressCoalescer] = {}
         self._cards: dict[str, DeviceCard] = {}
         self.empty_state = None
         self.pair_button = None
@@ -782,6 +946,15 @@ class DevicesView(Gtk.Box):
                 except Exception:
                     raw = {}
                 selections[device_id] = _selection_from_settings(raw)
+                if not raw:
+                    # A fresh pairing has no profile row yet. Persist the
+                    # default so plan() and the next launch agree with the UI.
+                    try:
+                        db.set_sync_selection(
+                            device_id, selections[device_id].as_dict()
+                        )
+                    except Exception:
+                        pass
                 try:
                     runs[device_id] = manager.last_run(device_id)
                 except Exception:
@@ -819,6 +992,7 @@ class DevicesView(Gtk.Box):
                 card = DeviceCard(self, device, options, selection, runs.get(device_id))
                 self._cards[device_id] = card
                 self.body.append(card)
+                self.request_plan(card, selection)
         if self._pending:
             self._pending = False
             self.reload()
@@ -955,34 +1129,106 @@ class DevicesView(Gtk.Box):
         card.set_estimate(stats)
         return False
 
+    # -------------------------------------------------------------------- plan
+
+    def _manager(self, device_id: str):
+        manager = self._managers.get(device_id)
+        if manager is None:
+            from ..sync.manager import SyncManager
+
+            manager = SyncManager(
+                self.library.db, getattr(self.library, "config", None)
+            )
+            self._managers[device_id] = manager
+        return manager
+
+    def request_plan(self, card: DeviceCard, selection: Selection) -> None:
+        """Ask ``SyncManager.plan`` on a worker what a sync would remove.
+
+        The plan is read-only and may hash new files, so it never runs on the
+        GTK loop. The selection must already be persisted by the caller.
+        """
+        key = (card.device_id,) + selection_key(selection)
+        cached = self._plan_cache.get(key)
+        if cached is not None:
+            card.set_removal_preview(cached)
+            return
+        token = self._plan_tokens.get(card.device_id, 0) + 1
+        self._plan_tokens[card.device_id] = token
+        card.set_removal_preview(None)
+
+        def work() -> None:
+            try:
+                plan = self._manager(card.device_id).plan(card.device_id)
+            except Exception:
+                plan = None
+            GLib.idle_add(self._plan_ready, card.device_id, token, key, plan)
+
+        threading.Thread(
+            target=work,
+            name="musika-devices-plan",
+            daemon=True,
+        ).start()
+
+    def _plan_ready(self, device_id, token, key, plan) -> bool:
+        if self._plan_tokens.get(device_id) != token:
+            return False
+        card = self._cards.get(device_id)
+        if card is None:
+            return False
+        if isinstance(plan, dict):
+            self._plan_cache[key] = plan
+        card.set_removal_preview(plan)
+        return False
+
     # -------------------------------------------------------------------- sync
 
     def start_sync(self, card: DeviceCard) -> None:
         device_id = card.device_id
         if device_id in self._syncing:
             return
+        card.flush_pending()
         self._syncing.add(device_id)
+        cancel = threading.Event()
+        self._cancels[device_id] = cancel
+        coalescer = ProgressCoalescer()
+        self._coalescers[device_id] = coalescer
         card.set_syncing(True)
+
+        def on_progress(progress: dict) -> None:
+            # Worker thread: only the coalescer and GLib.idle_add are touched.
+            if coalescer.offer(progress):
+                GLib.idle_add(self._progress_ready, device_id, coalescer)
 
         def work() -> None:
             try:
                 start = getattr(self.win, "start_sync_server", None)
                 if callable(start):
                     start()
-                manager = self._managers.get(device_id)
-                if manager is None:
-                    from ..sync.manager import SyncManager
-
-                    manager = SyncManager(
-                        self.library.db, getattr(self.library, "config", None)
-                    )
-                    self._managers[device_id] = manager
-                manager.plan(device_id)
-                result = manager.run(device_id, progress=None)
+                manager = self._manager(device_id)
+                try:
+                    plan = manager.plan(device_id)
+                except Exception:
+                    plan = None
+                if isinstance(plan, dict):
+                    GLib.idle_add(self._sync_plan_ready, device_id, plan)
+                result = manager.run(
+                    device_id, cancel=cancel, progress=on_progress
+                )
+            except SyncCancelled as exc:
+                GLib.idle_add(
+                    self._sync_done, device_id, None,
+                    str(exc) or "Sync cancelled", True, False,
+                )
             except Exception as exc:
-                GLib.idle_add(self._sync_done, device_id, None, str(exc) or "Sync failed")
+                GLib.idle_add(
+                    self._sync_done, device_id, None,
+                    str(exc) or "Sync failed", False, True,
+                )
             else:
-                GLib.idle_add(self._sync_done, device_id, result, "")
+                GLib.idle_add(
+                    self._sync_done, device_id, result, "", False, False
+                )
 
         threading.Thread(
             target=work,
@@ -990,22 +1236,91 @@ class DevicesView(Gtk.Box):
             daemon=True,
         ).start()
 
-    def _sync_done(self, device_id: str, result, error: str) -> bool:
+    def _sync_plan_ready(self, device_id: str, plan: dict) -> bool:
+        card = self._cards.get(device_id)
+        if card is not None:
+            card.begin_progress(plan)
+        return False
+
+    def _progress_ready(self, device_id: str, coalescer: ProgressCoalescer) -> bool:
+        card = self._cards.get(device_id)
+        if card is None:
+            return False
+        progress = coalescer.take()
+        if progress:
+            card.update_progress(progress)
+        return False
+
+    def cancel_sync(self, device_id: str) -> None:
+        """Ask the worker to stop; the phone rolls back to its last good state."""
+        event = self._cancels.get(device_id)
+        if event is not None:
+            event.set()
+        server = None
+        getter = getattr(self.win, "get_sync_server", None)
+        if callable(getter):
+            try:
+                server = getter()
+            except Exception:
+                server = None
+        if server is None:
+            server = getattr(self.win, "_sync_server", None)
+        cancel = getattr(server, "cancel", None) if server is not None else None
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
+        card = self._cards.get(device_id)
+        if card is not None:
+            card.progress.mark_cancelling()
+
+    def _sync_done(self, device_id: str, result, error: str,
+                   cancelled: bool = False, failed: bool = False) -> bool:
         self._syncing.discard(device_id)
+        self._cancels.pop(device_id, None)
+        coalescer = self._coalescers.pop(device_id, None)
+        if coalescer is not None:
+            last = coalescer.take()
+            card = self._cards.get(device_id)
+            if card is not None and last:
+                card.update_progress(last)
         card = self._cards.get(device_id)
         if card is not None:
             card.set_syncing(False)
-        name = str((self._cards.get(device_id).device.get("name") if card else "") or "Phone")
-        if error or not isinstance(result, dict) or result.get("status") != "ok":
-            detail = error or str((result or {}).get("error") or "unknown error")
-            self.win.toast(f"Sync failed for {name}: {detail}")
-        else:
+        name = str((card.device.get("name") if card else "") or "Phone")
+        ok = (
+            not error
+            and not cancelled
+            and not failed
+            and isinstance(result, dict)
+            and result.get("status") == "ok"
+        )
+        if ok:
+            if card is not None:
+                card.set_result(result)
+                card.note_sync_complete(result)
             counts = result.get("counts") or {}
             added = int(counts.get("add") or 0)
             removed = int(counts.get("remove") or 0)
-            message = f"Synced {name}: {added} added, {removed} removed"
-            self.win.toast(message)
-        self.reload()
+            self.win.toast(f"Synced {name}: {added} added, {removed} removed")
+            return False
+
+        if cancelled:
+            detail = error or "Sync cancelled"
+            status = "cancelled"
+            self.win.toast(
+                f"Sync cancelled for {name}. The phone keeps its previous state"
+            )
+        else:
+            detail = error or str((result or {}).get("error") or "unknown error")
+            status = "failed"
+            self.win.toast(f"Sync failed for {name}: {detail}")
+        if card is not None:
+            report = dict(result) if isinstance(result, dict) else {}
+            report.update({"status": status, "error": detail})
+            card.set_result(report)
+        # A failed or cancelled run leaves the last good store/report on screen.
         return False
 
     # ------------------------------------------------------------------ remove
@@ -1031,6 +1346,14 @@ class DevicesView(Gtk.Box):
             return
         card = self._cards.get(device_id)
         name = str(card.device.get("name") if card else "Phone")
+        if card is not None and card._persist_source:
+            try:
+                GLib.source_remove(card._persist_source)
+            except Exception:
+                pass
+            card._persist_source = 0
+            card._pending_selection = None
+            card._pending_settings = None
         try:
             self.library.db.delete_sync_device(device_id)
         except Exception as exc:
@@ -1039,11 +1362,26 @@ class DevicesView(Gtk.Box):
         self._cards.pop(device_id, None)
         self._managers.pop(device_id, None)
         self._estimate_tokens.pop(device_id, None)
+        self._plan_tokens.pop(device_id, None)
+        self._cancels.pop(device_id, None)
+        self._coalescers.pop(device_id, None)
         self.win.toast(f"Removed {name}. Your library is unchanged")
         self.reload()
 
 
 # ------------------------------------------------------------------- options
+
+
+def _music_root(library) -> Optional[str]:
+    """First configured music folder, used only to shorten progress paths."""
+    config = getattr(library, "config", None)
+    if config is None:
+        return None
+    try:
+        dirs = list(config.music_dirs or ())
+    except Exception:
+        return None
+    return str(dirs[0]) if dirs else None
 
 
 def _safe_list(db, name: str) -> list:
