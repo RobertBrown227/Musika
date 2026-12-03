@@ -23,6 +23,7 @@ from .ui_scale import STEP, Metrics, clamp_scale
 from .widgets.global_search import GlobalSearch
 from .views.albums import AlbumPage, AlbumsView, compilation_summary
 from .views.biggrid import BigGridView
+from .views.devices import DevicesView
 from .views.favourites import FavouritesView
 from .views.artists import ArtistPage, ArtistsView
 from .views.assistant import AssistantPage
@@ -50,6 +51,7 @@ NAV_ITEMS = (
     ("artists", "Artists", "avatar-default-symbolic"),
     ("genres", "Genres", "folder-music-symbolic"),
     ("playlists", "Playlists", "view-list-symbolic"),
+    ("devices", "Devices", "phone-symbolic"),
     ("health", "Library Health", "dialog-warning-symbolic"),
 )
 
@@ -77,6 +79,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._sleep_until_track = False
         self._sleep_volume = None
         self._sleep_track_handler = 0
+        self._sync_server = None
 
         config = library.config
         self.set_default_size(
@@ -140,6 +143,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "zoom-out": lambda: self._step_grid_scale(-STEP),
             "zoom-reset": lambda: self._set_grid_scale(1.0),
             "preferences": self.open_preferences,
+            "devices": self.open_devices,
             "quit-app": self.quit_app,
             "undo-tag-edit": self.undo_last_tag_edit,
         }
@@ -265,6 +269,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         view_section = Gio.Menu()
         view_section.append("Toggle Sidebar", "win.toggle-sidebar")
         view_section.append("Visualiser", "win.visualizer")
+        view_section.append("Devices", "win.devices")
         view_section.append("Mini Player", "win.mini-player")
         view_section.append("Zoom In", "win.zoom-in")
         view_section.append("Zoom Out", "win.zoom-out")
@@ -437,6 +442,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "artists": lambda: ArtistsView(self, self.library, self.player),
             "genres": lambda: GenresView(self, self.library, self.player),
             "playlists": lambda: PlaylistsView(self, self.library, self.player),
+            "devices": lambda: DevicesView(self, self.library, self.player),
             "health": lambda: HealthView(self, self.library, self.player),
             "search": lambda: SearchView(self, self.library, self.player),
         }
@@ -479,7 +485,7 @@ class MusikaWindow(Adw.ApplicationWindow):
     def show_view(self, name: str) -> None:
         if name not in ("home", "albums", "radio", "biggrid", "visualizer",
                         "favourites", "compilations", "songs", "artists", "genres",
-                        "playlists", "health", "history"):
+                        "playlists", "devices", "health", "history"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -582,6 +588,67 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_preferences_closed(self, *_args) -> None:
         self._preferences = None
         self._lyrics_dialog = None
+
+    # --------------------------------------------------------- devices / sync
+
+    def open_devices(self) -> None:
+        self.show_view("devices")
+
+    def get_sync_server(self):
+        """The lazily created local sync server; created, never started here."""
+        if self._sync_server is None:
+            from .sync.server import SyncServer
+
+            self._sync_server = SyncServer(self.library.db, self.library.config)
+        return self._sync_server
+
+    def sync_server_running(self) -> bool:
+        server = getattr(self, "_sync_server", None)
+        return bool(server is not None and getattr(server, "running", False))
+
+    def start_sync_server(self):
+        """Start the sync server. Only call this from a worker thread."""
+        server = self.get_sync_server()
+        if not server.running:
+            server.start()
+        return server
+
+    def stop_sync_server(self) -> None:
+        server = getattr(self, "_sync_server", None)
+        if server is not None and getattr(server, "running", False):
+            try:
+                server.stop()
+            except Exception:
+                pass
+
+    def ensure_sync_server(self, on_ready=None) -> None:
+        """Start the server off the GTK loop and call ``on_ready(server, error)``."""
+        server = self.get_sync_server()
+        if server.running:
+            if on_ready is not None:
+                on_ready(server, None)
+            return
+
+        def work() -> None:
+            try:
+                server.start()
+            except Exception as exc:
+                error = str(exc) or "Could not start the sync server"
+                GLib.idle_add(self._sync_server_ready, on_ready, None, error)
+            else:
+                GLib.idle_add(self._sync_server_ready, on_ready, server, "")
+
+        threading.Thread(
+            target=work, name="musika-sync-server-start", daemon=True
+        ).start()
+
+    def _sync_server_ready(self, on_ready, server, error: str) -> bool:
+        if on_ready is not None:
+            try:
+                on_ready(server, error)
+            except Exception:
+                pass
+        return False
 
     # -------------------------------------------------- metadata and curation
 
@@ -959,6 +1026,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._quitting = True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_sync_server()
         app = self.get_application()
         if app is not None:
             app.quit()
@@ -1000,7 +1068,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # only the visible view is refreshed; the rest reload when opened.
         self._stale_views = {
             "home", "albums", "biggrid", "favourites", "compilations", "songs",
-            "artists", "genres", "playlists", "health", "history",
+            "artists", "genres", "playlists", "devices", "health", "history",
         }
         self._reload_view(self._current_view)
         if getattr(self, "search_view", None) is not None:
@@ -1272,4 +1340,5 @@ class MusikaWindow(Adw.ApplicationWindow):
             return True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_sync_server()
         return False
