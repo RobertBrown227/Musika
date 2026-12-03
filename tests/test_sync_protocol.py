@@ -6,6 +6,7 @@ Tests only the wire contract and the harness: no server, no GTK, no database.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import tempfile
 import unittest
@@ -49,10 +50,31 @@ class SignatureTest(unittest.TestCase):
         )
         self.assertEqual(
             signature,
-            "75f78045a69f0eee95b2ace26c698a443f27194467697e71182b6dde57e2cf1c",
+            "71d4b314263f67d724832472368a7c65215e1cc16fe73c0e61963e7bfbd82b45",
         )
         self.assertEqual(len(signature), 64)
         self.assertEqual(signature, signature.lower())
+
+    def test_hmac_key_is_derived_from_the_secret(self):
+        self.assertEqual(
+            harness.derive_key(SECRET),
+            hashlib.sha256(SECRET.encode("utf-8")).hexdigest(),
+        )
+        self.assertRegex(harness.derive_key(SECRET), r"^[0-9a-f]{64}$")
+        self.assertNotEqual(harness.derive_key(SECRET), SECRET)
+        canonical = harness.canonical_request(
+            "GET", "/v1/ping", b"", 1_760_000_000, VECTOR_NONCE
+        )
+        self.assertEqual(
+            harness.sign_request(
+                SECRET, "GET", "/v1/ping", b"", 1_760_000_000, VECTOR_NONCE
+            ),
+            hmac.new(
+                harness.derive_key(SECRET).encode("utf-8"),
+                canonical.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest(),
+        )
 
     def test_auth_headers_round_trip(self):
         headers = harness.auth_headers(

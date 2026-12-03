@@ -146,6 +146,15 @@ def canonical_request(
     )
 
 
+def derive_key(secret: str) -> str:
+    """Derive the HMAC signing key from a pairing secret.
+
+    Both ends use ``sha256(secret_utf8).hexdigest()`` (64 lowercase hex) as the
+    UTF-8 HMAC key; the desktop stores only this derived key.
+    """
+    return sha256_bytes(str(secret).encode("utf-8"))
+
+
 def sign_request(
     secret: str,
     method: str,
@@ -154,10 +163,14 @@ def sign_request(
     timestamp: int | str,
     nonce: str,
 ) -> str:
-    """Hex HMAC-SHA256 signature over :func:`canonical_request`."""
+    """Hex HMAC-SHA256 signature over :func:`canonical_request`.
+
+    ``secret`` is the raw pairing secret; the key is derived from it with
+    :func:`derive_key`.
+    """
     canonical = canonical_request(method, path, body, timestamp, nonce)
     return hmac.new(
-        secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256
+        derive_key(secret).encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
 
