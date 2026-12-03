@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import cairo
 import gi
@@ -63,6 +64,10 @@ class PlayingBars(Gtk.DrawingArea):
         self._playing = playing
         settings = Gtk.Settings.get_default()
         animated = settings is None or settings.get_property("gtk-enable-animations")
+        if os.environ.get("GSK_RENDERER") == "cairo":
+            # Cairo repaints the whole window for this tiny animation; keep the
+            # level bars static in low-memory mode.
+            animated = False
         if playing and animated:
             if not self._source:
                 self._last_frame = 0.0

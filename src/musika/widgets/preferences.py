@@ -206,6 +206,14 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._tray.set_active(bool(self.config.get("close_to_tray", True)))
         self._tray.connect("notify::active", self._on_close_to_tray)
         group.add(self._tray)
+
+        self._low_memory = Adw.SwitchRow(
+            title="Low-memory rendering",
+            subtitle="Uses Cairo instead of GL. Restart Musika to apply.",
+        )
+        self._low_memory.set_active(bool(self.config.get("low_memory", True)))
+        self._low_memory.connect("notify::active", self._on_low_memory_changed)
+        group.add(self._low_memory)
         page.add(group)
 
         content = Adw.PreferencesGroup(title="Content")
@@ -576,6 +584,10 @@ class PreferencesDialog(Adw.PreferencesDialog):
         action = getattr(self.win, "_close_to_tray_action", None)
         if action is not None:
             action.set_state(GLib.Variant.new_boolean(value))
+
+    def _on_low_memory_changed(self, row, _param) -> None:
+        self.config.set("low_memory", bool(row.get_active()))
+        self.win.toast("Restart Musika to apply low-memory rendering")
 
     def _on_grid_size_changed(self, row, _param) -> None:
         if self._syncing_grid:

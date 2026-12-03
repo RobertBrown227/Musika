@@ -427,7 +427,28 @@ duplicates are quarantined and unresolved albums stay in the source. The
 - Lyrics are read-only (`lyrics.py`): a same-name `.lrc`/`.LRC` wins over
   embedded USLT/LYRICS/©lyr tags. `parse_lrc()` handles offsets, multiple
   timestamps and plain text. `widgets/lyrics.py` highlights the current line and
-  stores the offset in `lyrics_offset`.
+  stores the offset in `lyrics_offset`. Parsed local lyrics are kept in a small
+  LRU keyed by media + `.lrc` mtimes, and `Lyrics.index_at()` uses precomputed
+  timestamps.
+- `lrclib.py` is the optional web lyrics path: `/api/get` by track signature,
+  `/api/search` fallback, and `/api/get/{id}` for an `https://lrclib.net/tracks/<id>`
+  URL or numeric ID. It identifies itself with a User-Agent, honours
+  `Retry-After`, and writes a per-track JSON cache under `cache_dir()/lyrics`
+  keyed by path + media mtime/size. Local lyrics always win; the dialog only
+  fetches on an explicit button/menu action, on a worker. Fetched lines are
+  marked `LRCLIB · synced` or `LRCLIB · cached`.
+- Performance rules: `TrackRow` updates density from `do_size_allocate`, not a
+  per-row frame tick. `Player._tick` updates position at 1 Hz and stays quiet
+  while paused. `CoverStore` keeps at most 96 textures and 48 pixbufs; the Big
+  Grid keeps at most 96 textures. `low_memory` (default on) sets
+  `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable` in `__main__.py` before GTK
+  loads; `widgets/cover.py` then draws cached pixbufs in a `Gtk.DrawingArea`
+  instead of `Gtk.Picture` textures, and the level bars stay static. This cuts
+  RSS by ~90 MB and avoids both the llvmpipe render-thread spike and the Cairo
+  texture-repaint spike. Users can disable it in Preferences and restart. The
+  `musika` wrapper sets `MALLOC_ARENA_MAX=2` for another ~15 MB. Do not
+  reintroduce a per-row tick, a 5 Hz position repaint, or an unbounded
+  image/texture cache.
 - `duplicates.py` only hashes tracks that share a byte size, so Library Health
   groups byte-identical files, not just similar metadata. Relinking uses
   `Database.update_track_path()`, which keeps the track id (and therefore

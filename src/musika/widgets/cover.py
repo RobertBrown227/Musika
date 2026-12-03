@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gtk
 
 
 class Cover(Gtk.Box):
@@ -39,13 +42,27 @@ class Cover(Gtk.Box):
         self.set_overflow(Gtk.Overflow.HIDDEN)
 
         # Gtk.Picture reports the paintable's exact size as its natural size, so
-        # a tile keeps its square shape even inside a FlowBox cell.
-        self._picture = Gtk.Picture(can_shrink=True)
-        self._picture.set_content_fit(Gtk.ContentFit.COVER)
-        self._picture.set_size_request(size, size)
-        self._picture.set_halign(Gtk.Align.CENTER)
-        self._picture.set_valign(Gtk.Align.CENTER)
-        self._picture.set_visible(False)
+        # a tile keeps its square shape even inside a FlowBox cell. Cairo mode
+        # uses a DrawingArea with a cached pixbuf: Gtk.Picture's texture path
+        # re-downloads large covers on every window repaint and is far too slow.
+        self._image_mode = bool(os.environ.get("MUSIKA_COVER_IMAGE")) or (
+            os.environ.get("GSK_RENDERER") == "cairo"
+        )
+        self._cover_pixbuf = None
+        if self._image_mode:
+            self._picture = Gtk.DrawingArea()
+            self._picture.set_size_request(size, size)
+            self._picture.set_halign(Gtk.Align.CENTER)
+            self._picture.set_valign(Gtk.Align.CENTER)
+            self._picture.set_visible(False)
+            self._picture.set_draw_func(self._draw_pixbuf)
+        else:
+            self._picture = Gtk.Picture(can_shrink=True)
+            self._picture.set_content_fit(Gtk.ContentFit.COVER)
+            self._picture.set_size_request(size, size)
+            self._picture.set_halign(Gtk.Align.CENTER)
+            self._picture.set_valign(Gtk.Align.CENTER)
+            self._picture.set_visible(False)
         self.append(self._picture)
 
         self._placeholder = Gtk.Image(icon_name=icon, pixel_size=max(16, int(size * 0.36)))
@@ -65,6 +82,20 @@ class Cover(Gtk.Box):
 
         if not art_path:
             self._show_placeholder()
+            return
+        if self._image_mode:
+            if self._async:
+                self._show_placeholder()
+                self._covers.pixbuf_async(
+                    art_path,
+                    self._size,
+                    lambda pixbuf, token=token, path=art_path: self._apply_pixbuf(
+                        pixbuf, token, path
+                    ),
+                )
+                return
+            pixbuf = self._covers.pixbuf(art_path, self._size)
+            self._apply_pixbuf(pixbuf, None, art_path)
             return
         if self._async:
             # Show the placeholder until the background decode finishes; the
@@ -93,6 +124,26 @@ class Cover(Gtk.Box):
     def _show_placeholder(self) -> None:
         self._picture.set_visible(False)
         self._placeholder.set_visible(True)
+
+    def _draw_pixbuf(self, _area, context, width: int, height: int) -> None:
+        pixbuf = self._cover_pixbuf
+        if pixbuf is None:
+            return
+        x = (width - pixbuf.get_width()) // 2
+        y = (height - pixbuf.get_height()) // 2
+        Gdk.cairo_set_source_pixbuf(context, pixbuf, x, y)
+        context.paint()
+
+    def _apply_pixbuf(self, pixbuf, token: int | None, path: str) -> None:
+        if token is not None and (token != self._token or path != self._path):
+            return
+        if pixbuf is not None:
+            self._cover_pixbuf = pixbuf
+            self._picture.queue_draw()
+            self._picture.set_visible(True)
+            self._placeholder.set_visible(False)
+        else:
+            self._show_placeholder()
 
 
 class IconTile(Gtk.Image):

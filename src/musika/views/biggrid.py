@@ -12,6 +12,7 @@ import math
 import os
 import random
 import time
+from collections import OrderedDict
 
 import gi
 
@@ -33,6 +34,7 @@ EDGE_FRACTION = 0.12
 EDGE_MIN = 56.0
 MAX_SPEED = 1250.0
 HOVER_SCALE = 1.07
+MAX_TEXTURES = 96
 
 
 class AlbumWall(Gtk.Widget):
@@ -46,7 +48,7 @@ class AlbumWall(Gtk.Widget):
         self.library = library
         self._albums: list[Album] = []
         self._cells: list[int] = []
-        self._textures: dict[int, Gdk.Texture | None] = {}
+        self._textures: OrderedDict[int, Gdk.Texture] = OrderedDict()
         self._covers = library.covers
         self._requested: set[int] = set()
         self._generation = 0
@@ -328,7 +330,10 @@ class AlbumWall(Gtk.Widget):
     # --------------------------------------------------------------- drawing
 
     def _texture(self, album: Album) -> Gdk.Texture | None:
-        return self._textures.get(album.id)
+        texture = self._textures.get(album.id)
+        if texture is not None:
+            self._textures.move_to_end(album.id)
+        return texture
 
     def _request(self, album: Album) -> None:
         """Decode this album's art in the background, once per generation."""
@@ -340,7 +345,13 @@ class AlbumWall(Gtk.Widget):
         def loaded(texture) -> None:
             if generation != self._generation:
                 return
+            if texture is None:
+                return
             self._textures[album.id] = texture
+            self._textures.move_to_end(album.id)
+            while len(self._textures) > MAX_TEXTURES:
+                old_id, _old = self._textures.popitem(last=False)
+                self._requested.discard(old_id)
             self.queue_draw()
 
         self._covers.texture_async(album.art_path, TILE, loaded)

@@ -9,7 +9,7 @@
 GTK 4 · libadwaita · GStreamer · SQLite — no account, no telemetry, nothing to
 sign in to.
 
-**Version 1.3**
+**Version 1.4**
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![GTK](https://img.shields.io/badge/GTK-4-3584E4?logo=gtk&logoColor=white)](https://gtk.org)
@@ -25,6 +25,18 @@ Musika-Alpha is a local-first music player built for large libraries. Point it
 at a folder and it reads the tags, caches the artwork and keeps the library in
 sync. Home brings back recent listening, local mixes, playlists and live radio;
 the rest of the app stays out of the way while the music plays.
+
+## New in V1.4
+
+- **Synced lyrics from LRCLIB** — the lyrics dialog can fetch timed lyrics for
+  the current track, or from an LRCLIB track URL/ID. Local `.lrc` and embedded
+  lyrics still win; fetched lyrics are cached and marked `LRCLIB · synced`.
+- **Performance pass** — low-memory Cairo rendering by default (~90 MB less
+  RSS plus a smaller malloc arena), cached-pixbuf cover drawing instead of
+  texture repaints, 1 Hz position updates, a quiet player poll while paused,
+  parsed-lyrics caching, and tightly bounded cover/Big Grid texture caches.
+  Switch rendering back to GL in Preferences → Appearance if you prefer GPU
+  compositing.
 
 ## New in V1.3
 
@@ -70,7 +82,8 @@ the rest of the app stays out of the way while the music plays.
 - **Library Health** for missing files, byte-identical duplicates, metadata
   gaps and safe file relinking.
 - Multi-select song lists with Play, Queue, Add to playlist and Remove.
-- Lyrics from embedded tags or a nearby `.lrc` file, with timed highlighting.
+- Lyrics from embedded tags, a nearby `.lrc` file, or LRCLIB, with timed
+  highlighting and an explicit fetch/cache path.
 
 ### Interface
 
@@ -254,6 +267,7 @@ To install launchers, the desktop entry and assets for the current user:
 | Library database | `~/.local/share/musika/library.db` |
 | Settings | `~/.config/musika/config.json` |
 | Covers | `~/.cache/musika/covers/` |
+| LRCLIB lyrics cache | `~/.cache/musika/lyrics/` |
 | YouTube cache | `~/.cache/musika/streams/` |
 | Radio and visualiser assets | `~/.local/share/musika/` |
 | Assistant keys | system keyring, or `~/.config/musika/secrets.json` (0600) |
@@ -281,7 +295,7 @@ D-Bus and need Musika running.
 
 ## Version
 
-Musika-Alpha **1.3**. The same version is reported in **About Musika** and in
+Musika-Alpha **1.4**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License
