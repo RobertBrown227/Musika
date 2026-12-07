@@ -5,6 +5,8 @@ import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.filled.QueuePlayNext
+import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -43,6 +45,12 @@ enum class MusikaTab(
         labelRes = R.string.tab_playlists,
         icon = Icons.AutoMirrored.Outlined.QueueMusic,
         selectedIcon = Icons.AutoMirrored.Filled.QueueMusic,
+    ),
+    Queue(
+        route = "queue",
+        labelRes = R.string.tab_queue,
+        icon = Icons.Outlined.QueuePlayNext,
+        selectedIcon = Icons.Filled.QueuePlayNext,
     ),
     Sync(
         route = "sync",

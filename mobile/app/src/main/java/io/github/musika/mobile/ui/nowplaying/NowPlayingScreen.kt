@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.unit.dp
 import io.github.musika.mobile.data.LibraryRepository
 import io.github.musika.mobile.data.TrackEntity
@@ -182,15 +183,29 @@ fun NowPlayingScreen(
 
                 Spacer(Modifier.weight(0.5f))
 
-                CoverArt(
-                    artPath = artPath,
-                    seed = state.currentMediaId?.hashCode() ?: 0,
-                    modifier = Modifier
-                        .size(artSize)
-                        .align(Alignment.CenterHorizontally),
-                    shape = MaterialTheme.shapes.medium,
-                    contentDescription = state.title,
-                )
+                androidx.compose.animation.AnimatedContent(
+                    targetState = artPath,
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn(
+                            androidx.compose.animation.core.tween(260),
+                        ) + androidx.compose.animation.scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = androidx.compose.animation.core.tween(320),
+                        )) togetherWith (androidx.compose.animation.fadeOut(
+                            androidx.compose.animation.core.tween(180),
+                        ))
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    label = "art",
+                ) { shown ->
+                    CoverArt(
+                        artPath = shown,
+                        seed = state.currentMediaId?.hashCode() ?: 0,
+                        modifier = Modifier.size(artSize),
+                        shape = MaterialTheme.shapes.medium,
+                        contentDescription = state.title,
+                    )
+                }
 
                 Spacer(Modifier.weight(0.6f))
 
@@ -314,16 +329,32 @@ fun NowPlayingScreen(
                             .clickable { playback.togglePlayPause() },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.isPlaying) {
-                                    Icons.Filled.Pause
-                                } else {
-                                    Icons.Filled.PlayArrow
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = state.isPlaying,
+                                transitionSpec = {
+                                    (androidx.compose.animation.fadeIn(
+                                        androidx.compose.animation.core.tween(140),
+                                    ) + androidx.compose.animation.scaleIn(
+                                        initialScale = 0.72f,
+                                    )) togetherWith (androidx.compose.animation.fadeOut(
+                                        androidx.compose.animation.core.tween(110),
+                                    ) + androidx.compose.animation.scaleOut(
+                                        targetScale = 0.72f,
+                                    ))
                                 },
-                                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(38.dp),
-                            )
+                                label = "playPause",
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) {
+                                        Icons.Filled.Pause
+                                    } else {
+                                        Icons.Filled.PlayArrow
+                                    },
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
                         }
                     }
                     IconButton(

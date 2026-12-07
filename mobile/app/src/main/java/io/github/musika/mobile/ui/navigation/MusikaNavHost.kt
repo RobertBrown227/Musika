@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -27,6 +28,7 @@ import io.github.musika.mobile.ui.library.ArtistDetailScreen
 import io.github.musika.mobile.ui.library.LibraryScreen
 import io.github.musika.mobile.ui.library.PlaylistDetailScreen
 import io.github.musika.mobile.ui.library.PlaylistsScreen
+import io.github.musika.mobile.ui.queue.QueueScreen
 import io.github.musika.mobile.ui.library.SearchScreen
 import io.github.musika.mobile.ui.nowplaying.NowPlayingScreen
 import io.github.musika.mobile.ui.sync.SyncScreen
@@ -59,7 +61,11 @@ fun MusikaNavHost(
             if (motion.reduceMotion) {
                 EnterTransition.None
             } else {
-                fadeIn(tween(motion.standardMillis, easing = MusikaEasing.Standard))
+                fadeIn(tween(motion.standardMillis, easing = MusikaEasing.Standard)) +
+                    slideInHorizontally(
+                        animationSpec = tween(motion.standardMillis, easing = MusikaEasing.Standard),
+                        initialOffsetX = { it / 28 },
+                    )
             }
         },
         exitTransition = {
@@ -109,6 +115,12 @@ fun MusikaNavHost(
             PlaylistsScreen(
                 repository = repository,
                 onOpenPlaylist = { navController.navigate(MusikaRoutes.playlist(it)) },
+            )
+        }
+        composable(MusikaTab.Queue.route) {
+            QueueScreen(
+                playback = playback,
+                onOpenNowPlaying = { navController.navigate(MusikaRoutes.NowPlaying) },
             )
         }
         composable(MusikaTab.Sync.route) {

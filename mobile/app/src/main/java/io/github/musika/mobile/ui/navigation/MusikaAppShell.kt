@@ -82,7 +82,21 @@ fun MusikaAppShell(
         bottomBar = {
             if (showChrome) {
                 Column {
-                    if (playbackState.currentMediaId != null) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = playbackState.currentMediaId != null,
+                        enter = androidx.compose.animation.fadeIn(
+                            androidx.compose.animation.core.tween(220),
+                        ) + androidx.compose.animation.slideInVertically(
+                            androidx.compose.animation.core.tween(260),
+                            initialOffsetY = { it / 2 },
+                        ),
+                        exit = androidx.compose.animation.fadeOut(
+                            androidx.compose.animation.core.tween(140),
+                        ) + androidx.compose.animation.slideOutVertically(
+                            androidx.compose.animation.core.tween(180),
+                            targetOffsetY = { it / 2 },
+                        ),
+                    ) {
                         MiniPlayerSlot {
                             MiniPlayer(
                                 state = playbackState,

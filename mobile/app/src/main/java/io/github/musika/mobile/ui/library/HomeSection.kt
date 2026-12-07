@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,7 @@ import io.github.musika.mobile.design.MusikaSizes
 import io.github.musika.mobile.design.MusikaSpacing
 import io.github.musika.mobile.design.components.LoadingRows
 import io.github.musika.mobile.design.rememberArtColors
+import io.github.musika.mobile.design.rememberPressScale
 import io.github.musika.mobile.playback.PlaybackController
 import io.github.musika.mobile.playback.PlaybackUiState
 import io.github.musika.mobile.ui.components.CoverArt
@@ -221,13 +223,23 @@ private fun HeroCard(
     onOpenAlbum: () -> Unit,
 ) {
     val colors = rememberArtColors(track.artPath)
+    val (interaction, scale) = rememberPressScale()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = MusikaSpacing.screen)
             .height(196.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClickLabel = "Open album", onClick = onOpenAlbum),
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClickLabel = "Open album",
+                onClick = onOpenAlbum,
+            ),
     ) {
         CoverArt(
             artPath = track.artPath,
@@ -301,10 +313,20 @@ private fun HeroCard(
 
 @Composable
 private fun ArtistBubble(artist: ArtistEntity, onClick: () -> Unit) {
+    val (interaction, scale) = rememberPressScale(0.94f)
     Column(
         modifier = Modifier
             .width(112.dp)
-            .clickable(onClickLabel = artist.name, onClick = onClick),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClickLabel = artist.name,
+                onClick = onClick,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
     ) {
@@ -326,10 +348,20 @@ private fun ArtistBubble(artist: ArtistEntity, onClick: () -> Unit) {
 
 @Composable
 private fun AlbumTile(album: AlbumEntity, onClick: () -> Unit) {
+    val (interaction, scale) = rememberPressScale(0.95f)
     Column(
         modifier = Modifier
             .width(148.dp)
-            .clickable(onClickLabel = album.album, onClick = onClick),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClickLabel = album.album,
+                onClick = onClick,
+            ),
         verticalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
     ) {
         CoverArt(
