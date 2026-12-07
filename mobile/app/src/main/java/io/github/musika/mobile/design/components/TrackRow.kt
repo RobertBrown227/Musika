@@ -43,6 +43,7 @@ fun TrackRow(
     durationLabel: String,
     seed: Int,
     modifier: Modifier = Modifier,
+    artPath: String? = null,
     playing: Boolean = false,
     onClick: () -> Unit = {},
     onPlay: () -> Unit = {},
@@ -57,7 +58,7 @@ fun TrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.md),
     ) {
-        MiniArtwork(seed = seed, size = MusikaSizes.artworkSmall)
+        MiniArtwork(seed = seed, size = MusikaSizes.artworkSmall, artPath = artPath)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,

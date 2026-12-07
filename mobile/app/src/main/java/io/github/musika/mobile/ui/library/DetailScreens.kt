@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -268,6 +269,9 @@ private fun DetailScaffold(
                             playTracks(playback, storage, tracks)
                         },
                         enabled = tracks.isNotEmpty(),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
                     ) {
                         Icon(
                             Icons.Filled.Shuffle,
@@ -287,6 +291,7 @@ private fun DetailScaffold(
                     artist = track.artist,
                     durationLabel = formatDuration((track.duration * 1000).toLong()),
                     seed = track.hash.hashCode(),
+                    artPath = track.artPath,
                     playing = playbackState.currentMediaId == track.hash,
                     modifier = Modifier.padding(horizontal = MusikaSpacing.md),
                     onClick = { playTracks(playback, storage, tracks, track.hash) },

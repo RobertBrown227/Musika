@@ -8,6 +8,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -15,6 +18,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.github.musika.mobile.data.AppContainer
+import io.github.musika.mobile.data.TrackEntity
 import io.github.musika.mobile.playback.PlaybackController
 import io.github.musika.mobile.playback.PlaybackUiState
 import io.github.musika.mobile.ui.components.MiniPlayer
@@ -51,6 +55,12 @@ fun MusikaAppShell(
     val showBars = navigation.isTabRoot
     val showChrome = !MusikaRoutes.hidesChrome(route)
     val currentTab = navigation.currentTab
+    // The mini player tints itself from the record, so it needs the real cached
+    // cover path rather than the MediaItem's content URI.
+    var currentTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    LaunchedEffect(playbackState.currentMediaId) {
+        currentTrack = playbackState.currentMediaId?.let { container.repository.track(it) }
+    }
 
     // Dark icons on light surfaces, light icons on dark surfaces. Now Playing is
     // a dark full-screen route in both themes, so force light icons there.
@@ -67,6 +77,7 @@ fun MusikaAppShell(
                         MiniPlayerSlot {
                             MiniPlayer(
                                 state = playbackState,
+                                artPath = currentTrack?.artPath,
                                 onOpen = { navController.navigate(MusikaRoutes.NowPlaying) },
                                 onToggle = { playback.togglePlayPause() },
                                 onNext = { playback.next() },

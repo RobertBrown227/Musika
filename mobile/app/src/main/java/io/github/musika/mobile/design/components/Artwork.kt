@@ -209,10 +209,25 @@ fun MiniArtwork(
     seed: Int,
     modifier: Modifier = Modifier,
     size: androidx.compose.ui.unit.Dp = 48.dp,
+    artPath: String? = null,
 ) {
-    ArtworkBackdrop(
-        seed = seed,
-        modifier = modifier.size(size),
-        shape = MaterialTheme.shapes.small,
-    )
+    val file = artPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isFile }
+    if (file == null) {
+        ArtworkBackdrop(
+            seed = seed,
+            modifier = modifier.size(size),
+            shape = MaterialTheme.shapes.small,
+        )
+    } else {
+        // The record's own cover: a list of songs without covers reads as
+        // placeholder art even when the files are right there.
+        coil.compose.AsyncImage(
+            model = file,
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(MaterialTheme.shapes.small),
+        )
+    }
 }

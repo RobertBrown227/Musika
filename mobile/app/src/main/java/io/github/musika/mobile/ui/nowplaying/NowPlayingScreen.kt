@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -138,7 +141,7 @@ fun NowPlayingScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = MusikaSpacing.sm),
+                        .windowInsetsPadding(WindowInsets.statusBars),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onClose) {
@@ -393,19 +396,12 @@ fun NowPlayingScreen(
                             }
                         }
                     }
-                    val hasLyrics = !current?.lyrics.isNullOrBlank()
-                    TextButton(
-                        onClick = { showLyrics = true },
-                        enabled = hasLyrics,
-                    ) {
-                        Text(
-                            text = "Lyrics",
-                            color = if (hasLyrics) {
-                                colors.accent
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            },
-                        )
+                    // A control with nothing behind it is not shown (no dead
+                    // buttons): lyrics only appear when this song has them.
+                    if (!current?.lyrics.isNullOrBlank()) {
+                        TextButton(onClick = { showLyrics = true }) {
+                            Text(text = "Lyrics", color = colors.accent)
+                        }
                     }
                 }
             }

@@ -38,12 +38,14 @@ import io.github.musika.mobile.playback.PlaybackUiState
 @Composable
 fun MiniPlayer(
     state: PlaybackUiState,
+    artPath: String? = null,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = rememberArtColors(state.artworkUri?.path)
+    val cover = artPath ?: state.artworkUri?.path
+    val colors = rememberArtColors(cover)
     val progress = if (state.durationMs > 0) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -61,7 +63,7 @@ fun MiniPlayer(
             horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.md),
         ) {
             CoverArt(
-                artPath = state.artworkUri?.path,
+                artPath = cover,
                 seed = state.currentMediaId?.hashCode() ?: 0,
                 modifier = Modifier.size(MusikaSizes.artworkSmall),
                 shape = MaterialTheme.shapes.small,

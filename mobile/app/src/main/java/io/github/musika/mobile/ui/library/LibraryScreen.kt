@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -89,18 +93,11 @@ fun LibraryScreen(
     val current = LibrarySection.entries[section]
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(title = {
-            Column {
-                Text("Musika", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Your music, on this phone",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        })
         LazyRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = MusikaSpacing.sm),
             contentPadding = PaddingValues(horizontal = MusikaSpacing.screen),
             horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
         ) {
@@ -110,6 +107,10 @@ fun LibraryScreen(
                     selected = section == index,
                     onClick = { section = index },
                     label = { Text(entry.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                    ),
                 )
             }
         }
@@ -287,6 +288,7 @@ private fun SongList(
                     artist = track.artist,
                     durationLabel = formatDuration((track.duration * 1000).toLong()),
                     seed = track.hash.hashCode(),
+                    artPath = track.artPath,
                     playing = playbackState.currentMediaId == track.hash,
                     onClick = {
                         playTracks(playback, storage, loaded.ifEmpty { listOf(track) }, track.hash)

@@ -77,6 +77,7 @@ fun HomeSection(
     var albums by remember { mutableStateOf<List<AlbumEntity>>(emptyList()) }
     var total by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
+    var firstTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     LaunchedEffect(Unit) {
         loading = true
@@ -84,6 +85,9 @@ fun HomeSection(
         artists = runCatching { repository.artistsWithArt(12) }.getOrDefault(emptyList())
         albums = runCatching { repository.recentlyAddedAlbums(12) }.getOrDefault(emptyList())
         total = runCatching { repository.trackCount() }.getOrDefault(0)
+        firstTrack = albums.firstOrNull()?.let { album ->
+            runCatching { repository.albumTracks(album.id).firstOrNull() }.getOrNull()
+        }
         loading = false
     }
 
@@ -100,7 +104,7 @@ fun HomeSection(
                     modifier = Modifier.padding(
                         start = MusikaSpacing.screen,
                         end = MusikaSpacing.screen,
-                        top = MusikaSpacing.sm,
+                        top = MusikaSpacing.xl,
                     ),
                 ) {
                     Text(
@@ -117,12 +121,15 @@ fun HomeSection(
                 }
             }
 
-            val hero = recent.firstOrNull()
+            // No play history yet on a fresh install, so the newest record is the
+            // honest thing to put here rather than an empty slot.
+            val hero = recent.firstOrNull() ?: firstTrack
             if (hero != null) {
                 item {
                     HeroCard(
                         track = hero,
                         playing = playbackState.currentMediaId == hero.hash,
+                        fromHistory = recent.isNotEmpty(),
                         onOpenAlbum = { onOpenAlbum(hero.album) },
                         onPlay = {
                             if (playbackState.currentMediaId == hero.hash) {
@@ -209,6 +216,7 @@ private fun ShelfTitle(text: String) {
 private fun HeroCard(
     track: TrackEntity,
     playing: Boolean,
+    fromHistory: Boolean,
     onPlay: () -> Unit,
     onOpenAlbum: () -> Unit,
 ) {
@@ -248,7 +256,11 @@ private fun HeroCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (playing) "Playing now" else "Pick up where you left off",
+                    text = when {
+                        playing -> "Playing now"
+                        fromHistory -> "Pick up where you left off"
+                        else -> "Start here"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.75f),
                 )

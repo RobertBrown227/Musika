@@ -94,7 +94,7 @@ object ArtPalette {
             weight[(bucket + BUCKETS - 1) % BUCKETS] += mass * 0.25
             total += mass
         }
-        if (total < 0.5) return Brand
+        if (total < 0.5) return monochrome(pixels)
 
         val dominant = weight.indices.maxByOrNull { weight[it] } ?: return Brand
         var second = -1
@@ -160,6 +160,38 @@ fun rememberArtColors(artPath: String?): ArtColors {
         value = withContext(Dispatchers.IO) { ArtPalette.load(artPath) }
     }
     return state
+}
+
+/**
+ * The palette for a monochrome cover.
+ *
+ * A black-and-white record gets a graphite page and a light ink accent, not the
+ * brand cyan: the page still belongs to the artwork, and the app never falls
+ * back to a blue-purple gradient that has nothing to do with the music.
+ */
+private fun monochrome(pixels: IntArray): ArtColors {
+    var sum = 0.0
+    var count = 0
+    for (argb in pixels) {
+        val alpha = (argb ushr 24) and 0xFF
+        if (alpha < 32) continue
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+        count += 1
+    }
+    if (count == 0) return ArtPalette.Brand
+    val mean = (sum / count / 255.0).toFloat()
+    // Light records get a pale ink and a mid graphite page; dark ones keep a
+    // near-white ink so the play button never disappears into the art.
+    val ink = if (mean > 0.5f) 0.94f else 0.88f
+    return ArtColors(
+        accent = Color(red = ink, green = ink, blue = ink * 0.985f),
+        accentDeep = Color(0xFF23262D),
+        onAccent = Color(0xFF07080B),
+        fromArt = true,
+    )
 }
 
 private fun angularDistance(a: Int, b: Int, buckets: Int): Int {
