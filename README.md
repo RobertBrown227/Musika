@@ -31,7 +31,8 @@ the rest of the app stays out of the way while the music plays.
 - **Musika Mobile** — a native Android app (Kotlin, Jetpack Compose, Material 3,
   Media3, Room) for the music synced to your phone: library browsing, search,
   playlists, background playback with lock-screen and Bluetooth controls, and
-  Now Playing with queue, rating, favourites and lyrics.
+  Now Playing with queue, rating, favourites and lyrics. See
+  [Musika Mobile](#musika-mobile-android).
 - **Device sync** — pair a phone over Wi-Fi with a QR code, then sync on
   demand. The desktop hosts a small local server; nothing leaves your network.
   Downloads are resumable, SHA-256 verified and atomic, so an interrupted sync
@@ -149,6 +150,53 @@ the rest of the app stays out of the way while the music plays.
 - `musika-cli` — JSON command line for the library, playlists and playback.
 - `musika-mcp` — MCP tools for agents, including `get_recent_plays`.
 - Both share the same SQLite library and D-Bus playback service as the app.
+
+## Musika Mobile (Android)
+
+**Musika Mobile** is a native Android app in `mobile/` — Kotlin, Jetpack Compose,
+Material 3, Media3 and Room. It is not a remote control: the desktop sends a
+copy of the music you select and the phone plays it from its own storage, so it
+works with no computer, no Wi-Fi and no server once synced.
+
+| | |
+|---|---|
+| **Library** | Albums, Artists and Songs tabs with paged loading and fast scrolling; album and artist pages; search |
+| **Playlists** | Synced playlists, plus smart playlists as snapshots; play, queue and reorder |
+| **Now Playing** | Queue, shuffle, repeat off/all/one, star rating, favourite, lyrics |
+| **Background playback** | Media3 `MediaSessionService`: keeps playing when the screen locks, with lock-screen, headset and Bluetooth controls |
+| **Curation back** | Ratings, favourites, play counts and last-played times sync to the desktop (last write wins) |
+| **Storage** | Everything lives in app-managed storage, with no broad storage permission |
+
+### Pairing and syncing
+
+1. Desktop → **Devices** → **Pair a phone** (Wi-Fi, QR code) or **Pair over USB**
+   (cable; no shared network needed).
+2. Phone → **Sync** → scan the code, or type the address and code shown.
+3. Pick what this phone carries on the desktop Devices page: the whole library,
+   or specific playlists, albums or artists, with lyrics and artwork toggles.
+4. **Sync now** on the phone. Later syncs transfer only what changed.
+
+A USB-paired phone is reconnected quietly whenever the cable is plugged in, and
+the phone falls back to the tunnel automatically if its saved Wi-Fi address does
+not answer — so one pairing works both at home and away. Deselecting content
+removes only the phone copy, after a complete transfer, into a seven-day
+`.trash`; the desktop library is never deleted.
+
+### Building it
+
+JDK 21 and the Android SDK (compile SDK 36, minSdk 26, so Android 8.0 and up):
+
+```bash
+source scripts/android-env.sh
+bash scripts/build-android.sh debug     # signed with the debug key
+adb install -r mobile/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Toolchain setup, installing on a device and the env-only release keystore are in
+[docs/build-android.md](docs/build-android.md); the sync wire format is
+normative in [docs/sync-protocol.md](docs/sync-protocol.md).
+
+> Screenshots and a fuller walk-through will follow in 1.7.
 
 ## Screenshots
 
@@ -294,6 +342,7 @@ To install launchers, the desktop entry and assets for the current user:
 | YouTube cache | `~/.cache/musika/streams/` |
 | Radio and visualiser assets | `~/.local/share/musika/` |
 | Assistant keys | system keyring, or `~/.config/musika/secrets.json` (0600) |
+| Phone library | app-managed storage, `Android/data/io.github.musika.mobile/files/Music/Musika/` |
 
 ## Automation
 
