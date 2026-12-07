@@ -120,6 +120,7 @@ fun MusikaNavHost(
         composable(MusikaTab.Queue.route) {
             QueueScreen(
                 playback = playback,
+                repository = repository,
                 onOpenNowPlaying = { navController.navigate(MusikaRoutes.NowPlaying) },
             )
         }

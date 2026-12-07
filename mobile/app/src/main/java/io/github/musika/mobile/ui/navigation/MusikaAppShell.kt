@@ -129,7 +129,7 @@ fun MusikaAppShell(
         )
     }
     }
-    QueuePeekHost(state = queuePeek, playback = playback)
+    QueuePeekHost(state = queuePeek, playback = playback, repository = container.repository)
     }
 }
 

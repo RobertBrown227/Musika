@@ -88,6 +88,18 @@ class LibraryRepository(val database: MusikaDatabase) {
             albums.byId(AlbumEntity.key(key.album, key.albumArtist))
         }
 
+    /** Cover paths for a set of track hashes; the queue only stores ids. */
+    suspend fun artByHash(hashes: Collection<String>): Map<String, String> {
+        if (hashes.isEmpty()) return emptyMap()
+        return tracks.artFor(hashes.toList())
+            .mapNotNull { row -> row.artPath?.takeIf { it.isNotBlank() }?.let { row.hash to it } }
+            .toMap()
+    }
+
+    /** The first cover a playlist can show, or null when it has none yet. */
+    suspend fun playlistCover(playlistId: Long): String? =
+        playlists.playlistArt(playlistId).firstOrNull { !it.artPath.isNullOrBlank() }?.artPath
+
     /** Library size for the home header; real rows, not an estimate. */
     suspend fun trackCount(): Int = tracks.count()
     suspend fun artistTracks(name: String): List<TrackEntity> = tracks.forArtist(name)

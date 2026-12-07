@@ -164,6 +164,7 @@ val LocalQueuePeek = compositionLocalOf<QueuePeekState?> { null }
 fun QueuePeekHost(
     state: QueuePeekState,
     playback: PlaybackController,
+    repository: io.github.musika.mobile.data.LibraryRepository? = null,
     modifier: Modifier = Modifier,
 ) {
     val queue = playback.state.collectAsState().value
@@ -281,6 +282,7 @@ fun QueuePeekHost(
                             state = state,
                             playback = playback,
                             accent = colors.accent,
+                            repository = repository,
                         )
                     }
                 }
@@ -310,6 +312,7 @@ private fun QueueList(
     state: QueuePeekState,
     playback: PlaybackController,
     accent: Color,
+    repository: io.github.musika.mobile.data.LibraryRepository?,
 ) {
     val queue = playback.state.collectAsState().value
     val haptics = LocalHapticFeedback.current
@@ -319,6 +322,14 @@ private fun QueueList(
 
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    var coverArt by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(queue.queue.map { it.mediaId }) {
+        if (repository != null) {
+            coverArt = runCatching {
+                repository.artByHash(queue.queue.mapNotNull { it.mediaId })
+            }.getOrDefault(emptyMap())
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -417,6 +428,7 @@ private fun QueueList(
                 MiniArtwork(
                     seed = (entry.mediaId ?: "").hashCode(),
                     size = 40.dp,
+                    artPath = coverArt[entry.mediaId],
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

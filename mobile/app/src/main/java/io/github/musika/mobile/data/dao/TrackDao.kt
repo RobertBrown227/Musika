@@ -28,6 +28,12 @@ data class ArtistAggregate(
     @ColumnInfo(name = "curationUpdatedAt") val curationUpdatedAt: Double,
 )
 
+/** Hash to cover path, for lists that only know a track id (the queue). */
+data class TrackArt(
+    @ColumnInfo(name = "hash") val hash: String,
+    @ColumnInfo(name = "art_path") val artPath: String?,
+)
+
 /** Album identity for the "recently added" shelf, in import order. */
 data class RecentAlbumKey(
     @ColumnInfo(name = "album") val album: String,
@@ -42,6 +48,9 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun count(): Int
+
+    @Query("SELECT hash, art_path FROM tracks WHERE hash IN (:hashes)")
+    suspend fun artFor(hashes: List<String>): List<TrackArt>
 
     @Query("SELECT * FROM tracks WHERE last_played > 0 ORDER BY last_played DESC LIMIT :limit")
     suspend fun recentlyPlayed(limit: Int): List<TrackEntity>

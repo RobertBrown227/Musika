@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,6 +76,7 @@ import kotlin.math.roundToInt
 @Composable
 fun QueueScreen(
     playback: PlaybackController,
+    repository: io.github.musika.mobile.data.LibraryRepository,
     onOpenNowPlaying: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -83,6 +85,13 @@ fun QueueScreen(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val rowHeight = with(density) { QUEUE_SCREEN_ROW.toPx() }
+
+    var coverArt by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(state.queue.map { it.mediaId }) {
+        coverArt = runCatching {
+            repository.artByHash(state.queue.mapNotNull { it.mediaId })
+        }.getOrDefault(emptyMap())
+    }
 
     var reordering by remember { mutableStateOf(false) }
     var draggingIndex by remember { mutableIntStateOf(-1) }
@@ -267,7 +276,11 @@ fun QueueScreen(
                             )
                         }
                     }
-                    MiniArtwork(seed = (entry.mediaId ?: "").hashCode(), size = 48.dp)
+                    MiniArtwork(
+                        seed = (entry.mediaId ?: "").hashCode(),
+                        size = 48.dp,
+                        artPath = coverArt[entry.mediaId],
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = entry.title ?: "Unknown",
