@@ -501,6 +501,12 @@ opencode mcp add musika -- /home/rob/Desktop/Musika/musika-mcp
   networks; never expose the port to the internet.
 - Files are identified by content SHA-256, never by path. Streams, radio,
   missing and unreadable files are excluded and reported.
+- Both per-file caches live in the DB and are mirrored in memory for the life
+  of the process (`Database.sync_hashes()`, `Database.sync_lyrics()`): the
+  returned maps are live and read-only, updated by `set_sync_hash()` /
+  `set_sync_lyric()`. Re-reading them per track made a 9,000-track manifest
+  O(n²); `warm_hash_cache()` runs at server start so the first manifest is
+  quick. The phone's read timeout is 120 s because a cold manifest is slow.
 - UI: `views/devices.py` (Devices page), `widgets/pair_device.py` (QR dialog),
   `widgets/sync_progress.py`. All network/IO runs on workers; the GTK loop only
   marshals results. Preferences → Library has the Sync group.

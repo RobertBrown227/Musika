@@ -73,6 +73,12 @@ All paths below are absolute (`/v1/...`). The HMAC covers the request target
 exactly as sent, including any query string and its encoding; it never includes
 the scheme, host or port.
 
+`GET /v1/manifest` builds the payload on demand and, on a large library, may
+take tens of seconds the first time (every file is hashed and its lyrics read
+once and then cached). Clients must allow a generous read timeout — the phone
+uses 120 s — and should not treat a slow first manifest as an unreachable
+server.
+
 ---
 
 ## 3. Pairing

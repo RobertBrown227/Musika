@@ -209,6 +209,7 @@ class LaunchDecisionTest(unittest.TestCase):
             _sync_server=server,
         )
         stub.get_sync_server = lambda: server
+        stub._warm_sync_hashes = lambda: None
         window_module.MusikaWindow.start_sync_server(stub)
         self.assertEqual(server.last_port, 8731)
         self.assertEqual(server.starts, 1)

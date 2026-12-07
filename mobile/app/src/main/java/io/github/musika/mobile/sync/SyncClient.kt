@@ -9,6 +9,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -100,7 +101,16 @@ object SyncApi {
 
     val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-    val http: OkHttpClient by lazy { OkHttpClient() }
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            // The first manifest can hash a large library before it answers.
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            // File downloads stream for minutes; their own timeout covers stalls.
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val random = SecureRandom()
 

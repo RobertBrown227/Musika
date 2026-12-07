@@ -14,7 +14,8 @@ from musika.db import Database
 from musika.models import Track
 from musika.sync import SyncCancelled
 from musika.sync.hashes import sha256_file
-from musika.sync.manifest import SCHEMA, build_manifest
+from musika.sync import hashes
+from musika.sync.manifest import SCHEMA, build_manifest, warm_hash_cache
 from musika.sync.selection import Selection
 from tests.sync_harness import validate_manifest
 
@@ -393,6 +394,29 @@ class ManifestCancellationTest(unittest.TestCase):
         cancel.set()
         with self.assertRaises(SyncCancelled):
             build_manifest(self.db, "dev", Selection(all_tracks=True), cancel=cancel)
+        self.assertEqual(self.db.sync_hashes(), {})
+
+    def test_warming_hashes_means_the_manifest_reads_nothing(self):
+        # A first sync of a big library otherwise hashes inside the manifest
+        # request, which used to outlast the phone's read timeout.
+        self.assertGreaterEqual(warm_hash_cache(self.db), 1)
+        self.assertIn(str(self.path.resolve()), self.db.sync_hashes())
+        calls = []
+        real = hashes.sha256_file
+
+        def counting(*args, **kwargs):
+            calls.append(args)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(hashes, "sha256_file", counting):
+            build_manifest(self.db, "dev", Selection(all_tracks=True))
+        self.assertEqual(calls, [])
+
+    def test_warming_is_cancellable(self):
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(SyncCancelled):
+            warm_hash_cache(self.db, cancel=cancel)
         self.assertEqual(self.db.sync_hashes(), {})
 
 

@@ -655,7 +655,26 @@ class MusikaWindow(Adw.ApplicationWindow):
                 server.start(host=host, port=configured_sync_port(self.library.config))
             else:
                 server.start(port=configured_sync_port(self.library.config))
+            self._warm_sync_hashes()
         return server
+
+    def _warm_sync_hashes(self) -> None:
+        """Hash the library in the background so the first manifest is quick."""
+        thread = getattr(self, "_sync_warm_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+
+        def work() -> None:
+            try:
+                from .sync.manifest import warm_hash_cache
+
+                warm_hash_cache(self.library.db)
+            except Exception:
+                logging.getLogger(__name__).debug("sync hash warm-up failed", exc_info=True)
+
+        thread = threading.Thread(target=work, name="musika-sync-warm", daemon=True)
+        self._sync_warm_thread = thread
+        thread.start()
 
     def stop_sync_server(self) -> None:
         """Stop the server if it is running; safe to call more than once."""

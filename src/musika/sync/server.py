@@ -778,6 +778,10 @@ class SyncServer:
             if self.running:
                 return (self._host, self._port)
             self.cancel_event.clear()
+            try:
+                self.db.close_stale_sync_runs()
+            except Exception:
+                pass
             handler = type("_BoundHandler", (_Handler,), {"sync": self})
             try:
                 httpd = ThreadingHTTPServer((host, int(port)), handler)

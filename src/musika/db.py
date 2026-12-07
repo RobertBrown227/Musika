@@ -134,6 +134,15 @@ CREATE TABLE IF NOT EXISTS sync_hashes (
     sha256      TEXT NOT NULL
 );
 
+-- Read once per track from mutagen by _lyrics_payload; cached by mtime/size so
+-- the manifest does not reopen every audio file on every sync.
+CREATE TABLE IF NOT EXISTS sync_lyrics (
+    path        TEXT PRIMARY KEY,
+    mtime_ns    INTEGER NOT NULL,
+    size        INTEGER NOT NULL,
+    payload     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_reports (
     device_id   TEXT NOT NULL REFERENCES sync_devices(id) ON DELETE CASCADE,
     track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -1887,6 +1896,21 @@ class Database:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def close_stale_sync_runs(self) -> int:
+        """Mark runs left as ``running`` by a previous process as interrupted.
+
+        A quit or crash in the middle of a sync leaves the row open, which the
+        Devices page would otherwise show as a transfer that never finishes.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE sync_runs SET status = 'interrupted', finished_at = ?"
+                " WHERE status = 'running'",
+                (time.time(),),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def record_sync_run(
         self,
         device_id: str,
@@ -1916,14 +1940,25 @@ class Database:
             return int(cur.lastrowid or 0)
 
     def sync_hashes(self) -> dict[str, tuple[int, int, str]]:
+        """Every cached ``path -> (mtime_ns, size, sha256)`` row.
+
+        Hashing is on the sync hot path (once per track in a manifest), so the
+        map is kept in memory and updated in place by :meth:`set_sync_hash`.
+        Callers must treat the returned dict as read-only.
+        """
+        cached = getattr(self, "_sync_hash_map", None)
+        if cached is not None:
+            return cached
         with self._lock:
             rows = self._conn.execute(
                 "SELECT path, mtime_ns, size, sha256 FROM sync_hashes"
             ).fetchall()
-            return {
+            cache = {
                 row["path"]: (int(row["mtime_ns"]), int(row["size"]), row["sha256"])
                 for row in rows
             }
+            self._sync_hash_map = cache
+            return cache
 
     def set_sync_hash(self, path: str, mtime_ns: int, size: int, sha256: str) -> None:
         with self._lock:
@@ -1934,6 +1969,42 @@ class Database:
                 (path, int(mtime_ns), int(size), sha256),
             )
             self._conn.commit()
+            cache = getattr(self, "_sync_hash_map", None)
+            if cache is not None:
+                cache[path] = (int(mtime_ns), int(size), sha256)
+
+    def sync_lyrics(self) -> dict[str, tuple[int, int, str]]:
+        """Cached lyrics payloads, keyed by real path.
+
+        Same contract as :meth:`sync_hashes`: the returned map is live and must
+        be treated as read-only.
+        """
+        cached = getattr(self, "_sync_lyric_map", None)
+        if cached is not None:
+            return cached
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT path, mtime_ns, size, payload FROM sync_lyrics"
+            ).fetchall()
+            cache = {
+                row["path"]: (int(row["mtime_ns"]), int(row["size"]), row["payload"])
+                for row in rows
+            }
+            self._sync_lyric_map = cache
+            return cache
+
+    def set_sync_lyric(self, path: str, mtime_ns: int, size: int, payload: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sync_lyrics(path, mtime_ns, size, payload) VALUES(?, ?, ?, ?)"
+                " ON CONFLICT(path) DO UPDATE SET mtime_ns = excluded.mtime_ns,"
+                " size = excluded.size, payload = excluded.payload",
+                (path, int(mtime_ns), int(size), str(payload)),
+            )
+            self._conn.commit()
+            cache = getattr(self, "_sync_lyric_map", None)
+            if cache is not None:
+                cache[path] = (int(mtime_ns), int(size), str(payload))
 
     def missing_tracks(self) -> list[Track]:
         """Tracks whose files have disappeared since the last scan."""

@@ -1266,3 +1266,40 @@ class SyncMigrationTest(unittest.TestCase):
                 self.assertIn("curation_updated_at", columns)
             finally:
                 db.close()
+
+
+class SyncHashCacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(Path(self.tmp.name) / "library.db")
+
+    def test_the_cache_is_loaded_once_and_kept_up_to_date(self):
+        db = self.db
+        self.assertEqual(db.sync_hashes(), {})
+        db.set_sync_hash("/music/a.mp3", 1, 10, "abc")
+        # Same mapping object: the manifest hashes 9000 tracks per run and must
+        # not re-read the whole table for each one.
+        self.assertIs(db.sync_hashes(), db.sync_hashes())
+        self.assertEqual(db.sync_hashes()["/music/a.mp3"], (1, 10, "abc"))
+        db.set_sync_hash("/music/a.mp3", 2, 20, "def")
+        self.assertEqual(db.sync_hashes()["/music/a.mp3"], (2, 20, "def"))
+
+
+class StaleSyncRunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.device_id = self.db.create_sync_device("Pixel", "hash")
+
+    def test_a_run_left_open_is_closed_on_the_next_start(self):
+        self.db.record_sync_run(self.device_id, "running")
+        self.assertEqual(self.db.close_stale_sync_runs(), 1)
+        row = self.db._conn.execute(
+            "SELECT status, finished_at FROM sync_runs"
+        ).fetchone()
+        self.assertEqual(row["status"], "interrupted")
+        self.assertIsNotNone(row["finished_at"])
+        # Nothing left to do the second time.
+        self.assertEqual(self.db.close_stale_sync_runs(), 0)

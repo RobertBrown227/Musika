@@ -8,6 +8,7 @@ missing files and unsupported or empty files are left out and listed under
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import threading
@@ -165,7 +166,41 @@ def _lrc_text(lines) -> str:
     return "\n".join(out) + ("\n" if out else "")
 
 
-def _lyrics_payload(track: Track) -> Optional[dict]:
+def _lyrics_payload(
+    db, track: Track, cache: Optional[dict[str, tuple[int, int, str]]] = None
+) -> Optional[dict]:
+    """Lyrics for *track*, from a sidecar file, the embedded tags, or lrclib.
+
+    Reading embedded tags means opening the audio file with mutagen, which is
+    the expensive part of a manifest for a large library. The result is cached
+    in ``sync_lyrics`` by ``(mtime, size)`` so a file is only parsed once.
+    """
+    path = track.path or ""
+    real = os.path.realpath(path) if path else ""
+    info = None
+    if real:
+        try:
+            info = os.stat(real)
+        except OSError:
+            info = None
+    if cache is not None and info is not None:
+        hit = cache.get(real)
+        if (
+            hit is not None
+            and int(hit[0]) == int(info.st_mtime_ns)
+            and int(hit[1]) == int(info.st_size)
+        ):
+            return json.loads(hit[2]) if hit[2] else None
+
+    payload = _compute_lyrics_payload(track)
+    if cache is not None and info is not None:
+        text = json.dumps(payload) if payload else ""
+        db.set_sync_lyric(real, int(info.st_mtime_ns), int(info.st_size), text)
+        cache[real] = (int(info.st_mtime_ns), int(info.st_size), text)
+    return payload
+
+
+def _compute_lyrics_payload(track: Track) -> Optional[dict]:
     try:
         from ..lyrics import load_lyrics
 
@@ -236,6 +271,7 @@ def _track_payload(
     include_lyrics: bool,
     cancel: Optional[threading.Event],
     art_hashes: dict[str, Optional[str]],
+    lyrics_cache: Optional[dict[str, tuple[int, int, str]]] = None,
 ) -> dict:
     album_artist = album_artists.get(int(track.album_id or 0)) or track.artist or ""
     album_artist = album_artist or "Unknown Artist"
@@ -276,7 +312,7 @@ def _track_payload(
             payload["art_sha256"] = art_digest
 
     if include_lyrics:
-        lyrics = _lyrics_payload(track)
+        lyrics = _lyrics_payload(db, track, lyrics_cache)
         if lyrics:
             payload["lyrics"] = lyrics
 
@@ -327,6 +363,7 @@ def build_manifest(
     used_paths: set[str] = set()
     seen_hashes: dict[str, str] = {}
     art_hashes: dict[str, Optional[str]] = {}
+    lyrics_cache = db.sync_lyrics() if include_lyrics else None
 
     for track in tracks:
         _check_cancel(cancel)
@@ -344,6 +381,7 @@ def build_manifest(
                 include_lyrics=include_lyrics,
                 cancel=cancel,
                 art_hashes=art_hashes,
+                lyrics_cache=lyrics_cache,
             )
         except SyncCancelled:
             raise
@@ -390,3 +428,28 @@ def build_manifest(
             "by_reason": {key: counts[key] for key in sorted(counts)},
         },
     }
+
+
+def warm_hash_cache(db, *, cancel: Optional[threading.Event] = None) -> int:
+    """Hash every syncable track so the first manifest does not pay for it.
+
+    The digest cache makes this a one-off per file until it changes on disk.
+    The desktop runs it on a background thread when the sync server starts, so
+    a phone asking for a manifest straight after pairing is not left waiting on
+    hours of hashing (or a read timeout). Returns the number hashed.
+    """
+    tracks = select_tracks(db, Selection(all_tracks=True))
+    album_artists = _album_artists(db)
+    hashed = 0
+    for track in tracks:
+        _check_cancel(cancel)
+        if _classify(track, album_artists) is not None:
+            continue
+        try:
+            hash_for_track(db, track.path, cancel=cancel)
+        except SyncCancelled:
+            raise
+        except (OSError, ValueError):
+            continue
+        hashed += 1
+    return hashed
