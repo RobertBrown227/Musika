@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import io.github.musika.mobile.sync.SyncRepository
+import io.github.musika.mobile.sync.SecureStore
 import java.io.File
 
 /**
@@ -23,6 +25,17 @@ class AppContainer(context: Context) {
     val artworkCache: ArtworkCache = ArtworkCache(File(applicationContext.cacheDir, "art"))
 
     val repository: LibraryRepository = LibraryRepository(database)
+
+    val artworkStore: ArtworkStore = ArtworkStore(artworkCache)
+
+    val secureStore: SecureStore = SecureStore(applicationContext)
+
+    val syncRepository: SyncRepository = SyncRepository(
+        repository = repository,
+        storage = storage,
+        secureStore = secureStore,
+        artworkStore = artworkStore,
+    )
 
     val importer: LibraryImporter = LibraryImporter(
         repository = repository,

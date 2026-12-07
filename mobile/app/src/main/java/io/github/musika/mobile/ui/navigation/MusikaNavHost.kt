@@ -15,6 +15,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import io.github.musika.mobile.data.AppContainer
 import io.github.musika.mobile.data.LibraryRepository
 import io.github.musika.mobile.data.LibraryStorage
 import io.github.musika.mobile.design.LocalMusikaMotion
@@ -28,7 +29,7 @@ import io.github.musika.mobile.ui.library.PlaylistDetailScreen
 import io.github.musika.mobile.ui.library.PlaylistsScreen
 import io.github.musika.mobile.ui.library.SearchScreen
 import io.github.musika.mobile.ui.nowplaying.NowPlayingScreen
-import io.github.musika.mobile.ui.placeholders.SyncPlaceholder
+import io.github.musika.mobile.ui.sync.SyncScreen
 
 /**
  * Navigation graph for the shell.
@@ -40,6 +41,7 @@ import io.github.musika.mobile.ui.placeholders.SyncPlaceholder
 @Composable
 fun MusikaNavHost(
     navController: NavHostController,
+    container: AppContainer,
     repository: LibraryRepository,
     storage: LibraryStorage,
     playback: PlaybackController,
@@ -110,8 +112,7 @@ fun MusikaNavHost(
             )
         }
         composable(MusikaTab.Sync.route) {
-            // TODO(T4.4): replace with the real sync screen and service.
-            SyncPlaceholder()
+            SyncScreen(container = container)
         }
 
         composable(

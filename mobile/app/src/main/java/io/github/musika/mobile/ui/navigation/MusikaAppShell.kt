@@ -85,6 +85,7 @@ fun MusikaAppShell(
     ) { innerPadding ->
         MusikaNavHost(
             navController = navController,
+            container = container,
             repository = container.repository,
             storage = container.storage,
             playback = playback,
