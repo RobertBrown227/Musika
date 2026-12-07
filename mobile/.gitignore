@@ -1,0 +1,11 @@
+# Android / Gradle local state (the repo root also ignores these)
+local.properties
+.gradle/
+.kotlin/
+build/
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+signing/

@@ -427,7 +427,28 @@ duplicates are quarantined and unresolved albums stay in the source. The
 - Lyrics are read-only (`lyrics.py`): a same-name `.lrc`/`.LRC` wins over
   embedded USLT/LYRICS/©lyr tags. `parse_lrc()` handles offsets, multiple
   timestamps and plain text. `widgets/lyrics.py` highlights the current line and
-  stores the offset in `lyrics_offset`.
+  stores the offset in `lyrics_offset`. Parsed local lyrics are kept in a small
+  LRU keyed by media + `.lrc` mtimes, and `Lyrics.index_at()` uses precomputed
+  timestamps.
+- `lrclib.py` is the optional web lyrics path: `/api/get` by track signature,
+  `/api/search` fallback, and `/api/get/{id}` for an `https://lrclib.net/tracks/<id>`
+  URL or numeric ID. It identifies itself with a User-Agent, honours
+  `Retry-After`, and writes a per-track JSON cache under `cache_dir()/lyrics`
+  keyed by path + media mtime/size. Local lyrics always win; the dialog only
+  fetches on an explicit button/menu action, on a worker. Fetched lines are
+  marked `LRCLIB · synced` or `LRCLIB · cached`.
+- Performance rules: `TrackRow` updates density from `do_size_allocate`, not a
+  per-row frame tick. `Player._tick` updates position at 1 Hz and stays quiet
+  while paused. `CoverStore` keeps at most 96 textures and 48 pixbufs; the Big
+  Grid keeps at most 96 textures. `low_memory` (default on) sets
+  `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable` in `__main__.py` before GTK
+  loads; `widgets/cover.py` then draws cached pixbufs in a `Gtk.DrawingArea`
+  instead of `Gtk.Picture` textures, and the level bars stay static. This cuts
+  RSS by ~90 MB and avoids both the llvmpipe render-thread spike and the Cairo
+  texture-repaint spike. Users can disable it in Preferences and restart. The
+  `musika` wrapper sets `MALLOC_ARENA_MAX=2` for another ~15 MB. Do not
+  reintroduce a per-row tick, a 5 Hz position repaint, or an unbounded
+  image/texture cache.
 - `duplicates.py` only hashes tracks that share a byte size, so Library Health
   groups byte-identical files, not just similar metadata. Relinking uses
   `Database.update_track_path()`, which keeps the track id (and therefore
@@ -459,3 +480,69 @@ Configuration for OpenCode: see `opencode.example.jsonc` or use
 ```bash
 opencode mcp add musika -- /home/rob/Desktop/Musika/musika-mcp
 ```
+
+## Device sync (desktop, 1.6)
+
+- `src/musika/sync/` holds `hashes.py` (streaming SHA-256 with an
+  mtime/size-keyed cache in `sync_hashes`), `selection.py` (`Selection` union of
+  all/playlists/albums/artists), `manifest.py` (`musika-sync/1` payload),
+  `pairing.py` (one-time 120 s QR codes), `server.py` (threaded local HTTP),
+  `manager.py` (plan/run records) and `merge.py` (curation LWW).
+- Wire contract: `docs/sync-protocol.md`; the stdlib harness is
+  `tests/sync_harness.py` and the pinned HMAC vector must never change without
+  a `musika-sync/2`.
+- New tables: `sync_devices`, `sync_profiles`, `sync_hashes`, `sync_reports`,
+  `sync_runs`, plus additive `curation_updated_at` on tracks/albums/artists.
+  Migrations are additive; no rescan.
+- Security rules: the DB stores only the derived HMAC key
+  (`sha256(secret)` hex), never the raw pairing secret; the secret appears only
+  in the pairing response. No secret, signature, nonce or body in URLs or logs.
+  Timestamps are ±300 s and nonces are single-use. HTTP is LAN-only on trusted
+  networks; never expose the port to the internet.
+- Files are identified by content SHA-256, never by path. Streams, radio,
+  missing and unreadable files are excluded and reported.
+- Both per-file caches live in the DB and are mirrored in memory for the life
+  of the process (`Database.sync_hashes()`, `Database.sync_lyrics()`): the
+  returned maps are live and read-only, updated by `set_sync_hash()` /
+  `set_sync_lyric()`. Re-reading them per track made a 9,000-track manifest
+  O(n²); `warm_hash_cache()` runs at server start so the first manifest is
+  quick. The phone's read timeout is 120 s because a cold manifest is slow.
+- UI: `views/devices.py` (Devices page), `widgets/pair_device.py` (QR dialog),
+  `widgets/sync_progress.py`. All network/IO runs on workers; the GTK loop only
+  marshals results. Preferences → Library has the Sync group.
+- Deletion only mirrors on the phone, only after a complete manifest, and only
+  inside the app-managed folder. The desktop library is never deleted.
+- USB sync is `sync/adb.py` plus the window's `prepare_usb_tunnel()`: the same
+  server, reached by the phone at `127.0.0.1:PORT` through
+  `adb reverse tcp:PORT tcp:PORT`. `sync_port` is persisted so the stored
+  loopback URL survives restarts. The tunnel is attempted on launch whenever
+  any phone is paired (silent when the cable is out), and the phone retries
+  `127.0.0.1:<same port>` when its saved LAN address fails, so USB needs no
+  re-pairing. `adb` is found via `adb_path`, `MUSIKA_ADB`, `ANDROID_HOME`,
+  `~/Android/Sdk`, `PATH`.
+
+## Musika Mobile (Android, 1.6)
+
+- `mobile/` is a separate Gradle project: Kotlin, Jetpack Compose, Material 3,
+  Media3, Room, Paging 3, Coil, OkHttp, kotlinx.serialization. Contract and
+  versions: `mobile/README.md`; build/install: `docs/build-android.md`.
+- Build with `source scripts/android-env.sh` then
+  `bash scripts/build-android.sh debug`. The debug APK is signed with the debug
+  key and installs over `adb install -r`; the unsigned release APK does not.
+- `data/`: Room is the index, files are the source of truth. `LibraryStorage`
+  is the only file resolver and confines paths to the app-managed
+  `Android/data/io.github.musika.mobile/files/Music/Musika/` root. Track
+  identity is the SHA-256 `hash`. No broad storage permissions.
+- `playback/`: `PlaybackService` (`MediaSessionService`) owns ExoPlayer;
+  `PlaybackController` is the only UI seam. Queue/shuffle/repeat logic is the
+  pure `QueueStateMachine` with JVM tests.
+- `sync/`: `SecureStore` (EncryptedSharedPreferences + Keystore) keeps the
+  device id/secret; `SyncClient` signs with the derived key; `Downloader`
+  resumes `.part` files, verifies SHA-256 and renames atomically;
+  `ApplyContent` mirrors playlists/art/lyrics and deletes only into `.trash`
+  after a complete manifest; `SyncService` is a foreground `dataSync` service;
+  `CurationReport` batches ratings/favourites/play counts.
+- Keep the pinned HMAC vector in `SyncProtocolTest` green; it is the bridge to
+  the desktop protocol.
+- Tests: `cd mobile && ./gradlew :app:testDebugUnitTest` (JVM);
+  `:app:connectedDebugAndroidTest` needs an emulator/device.

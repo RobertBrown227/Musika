@@ -884,3 +884,422 @@ class MetadataSyncTest(unittest.TestCase):
         )
         self.assertEqual(self._album("Northern Lights").track_count, 1)
         self.assertEqual(self._album("Aurora Nights").track_count, 2)
+
+
+class SyncDeviceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "library.db"
+        self.db = Database(self.path)
+        self.db.upsert_track(make_record("/music/01 First Light.mp3", title="First Light"))
+        self.db.upsert_track(
+            make_record("/music/02 Polaris.mp3", title="Polaris", track_no=2)
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_device_crud_round_trip(self):
+        device_id = self.db.create_sync_device("Pixel 8", "hash-1")
+        self.assertRegex(device_id, r"^dev_[0-9a-f]{16}$")
+        self.assertNotEqual(self.db.create_sync_device("Tablet", "hash-2"), device_id)
+
+        device = self.db.sync_device(device_id)
+        self.assertIsNotNone(device)
+        self.assertEqual(device["name"], "Pixel 8")
+        self.assertEqual(device["token_hash"], "hash-1")
+        self.assertEqual(device["settings"], {})
+        self.assertIsNone(device["last_seen"])
+        self.assertIsNone(device["last_sync"])
+        self.assertIsNone(self.db.sync_device("missing"))
+
+        self.db.update_sync_device(
+            device_id, name="Pixel 9", last_seen=123.0, settings={"wifi": False}
+        )
+        device = self.db.sync_device(device_id)
+        self.assertEqual(device["name"], "Pixel 9")
+        self.assertAlmostEqual(device["last_seen"], 123.0)
+        self.assertEqual(device["settings"], {"wifi": False})
+
+        devices = self.db.sync_devices()
+        self.assertEqual(len(devices), 2)
+        self.assertEqual(devices[0]["name"], "Tablet")
+
+        with self.assertRaises(ValueError):
+            self.db.update_sync_device(device_id, secret="nope")
+
+        self.db.delete_sync_device(device_id)
+        self.assertIsNone(self.db.sync_device(device_id))
+        self.assertEqual([d["name"] for d in self.db.sync_devices()], ["Tablet"])
+
+    def test_delete_device_cascades_profiles_reports_and_runs(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        tracks = self.db.tracks("title")
+        self.db.set_sync_selection(device_id, {"all_tracks": True})
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": tracks[0].id, "play_count": 2, "last_played": 10.0}],
+        )
+        self.db.record_sync_run(device_id, "ok", bytes_sent=100, tracks=1)
+
+        self.db.delete_sync_device(device_id)
+
+        counts = {
+            table: self.db._conn.execute(
+                f"SELECT COUNT(*) AS n FROM {table} WHERE device_id = ?", (device_id,)
+            ).fetchone()["n"]
+            for table in ("sync_profiles", "sync_reports", "sync_runs")
+        }
+        self.assertEqual(counts, {"sync_profiles": 0, "sync_reports": 0, "sync_runs": 0})
+
+    def test_selection_round_trip(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        self.assertEqual(self.db.sync_selection(device_id), {})
+        selection = {
+            "all_tracks": False,
+            "playlist_ids": [1, 2],
+            "album_ids": [3],
+            "artist_ids": [],
+        }
+        self.db.set_sync_selection(device_id, selection)
+        self.assertEqual(self.db.sync_selection(device_id), selection)
+        self.db.set_sync_selection(device_id, {"all_tracks": True})
+        self.assertEqual(self.db.sync_selection(device_id), {"all_tracks": True})
+
+    def test_report_upsert_merges_play_count_and_last_played(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        first, second = self.db.tracks("title")
+
+        self.db._conn.execute(
+            "UPDATE tracks SET play_count = 4 WHERE id = ?", (first.id,)
+        )
+        self.db._conn.commit()
+
+        applied = self.db.save_sync_report(
+            device_id,
+            [
+                {"track_id": first.id, "play_count": 3, "last_played": 100.0,
+                 "rating": 4, "favorite": 1, "updated_at": 100.0},
+                {"track_id": second.id, "play_count": 2, "last_played": 50.0,
+                 "updated_at": 50.0},
+            ],
+        )
+        self.assertEqual(applied, 2)
+
+        report = {row["track_id"]: row for row in self.db.sync_report(device_id)}
+        self.assertEqual(report[first.id]["play_count"], 3)
+        self.assertEqual(report[first.id]["last_played"], 100.0)
+        self.assertEqual(report[first.id]["rating"], 4)
+        self.assertEqual(report[first.id]["favorite"], 1)
+
+        track = next(t for t in self.db.tracks("title") if t.id == first.id)
+        self.assertEqual(track.play_count, 4)
+        self.assertAlmostEqual(track.last_played, 100.0)
+
+        never_lower = self.db.save_sync_report(
+            device_id,
+            [{"track_id": first.id, "play_count": 1, "last_played": 40.0,
+              "rating": 1, "favorite": 0, "updated_at": 40.0}],
+        )
+        self.assertEqual(never_lower, 1)
+        report = {row["track_id"]: row for row in self.db.sync_report(device_id)}
+        self.assertEqual(report[first.id]["play_count"], 3)
+        self.assertEqual(report[first.id]["last_played"], 100.0)
+        # Older report does not overwrite newer curation values.
+        self.assertEqual(report[first.id]["rating"], 4)
+        self.assertEqual(report[first.id]["favorite"], 1)
+
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": first.id, "play_count": 9, "last_played": 300.0,
+              "rating": 2, "favorite": 0, "updated_at": 300.0}],
+        )
+        report = {row["track_id"]: row for row in self.db.sync_report(device_id)}
+        self.assertEqual(report[first.id]["play_count"], 9)
+        self.assertEqual(report[first.id]["last_played"], 300.0)
+        self.assertEqual(report[first.id]["rating"], 2)
+        track = next(t for t in self.db.tracks("title") if t.id == first.id)
+        self.assertEqual(track.play_count, 9)
+        self.assertAlmostEqual(track.last_played, 300.0)
+
+    def test_report_merges_rating_and_favorite_onto_the_library(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        track = self.db.tracks("title")[0]
+        self.assertEqual(track.rating, 0)
+        self.assertFalse(track.favorite)
+
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 5, "favorite": 1, "updated_at": 200.0}],
+        )
+        merged = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(merged.rating, 5)
+        self.assertTrue(merged.favorite)
+
+        # A newer desktop edit wins over a stale phone report.
+        self.db.set_track_rating(track.id, 3)
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 1, "favorite": 0, "updated_at": 100.0}],
+        )
+        kept = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(kept.rating, 3)
+        self.assertTrue(kept.favorite)
+
+        # A phone edit after that desktop edit wins again.
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 2, "favorite": 0, "updated_at": 9e9}],
+        )
+        applied = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(applied.rating, 2)
+        self.assertFalse(applied.favorite)
+
+    def test_report_ignores_unknown_tracks(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        self.assertEqual(
+            self.db.save_sync_report(device_id, [{"track_id": 9999, "play_count": 2}]),
+            0,
+        )
+
+    def test_run_records(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        running = self.db.record_sync_run(device_id, "running")
+        finished = self.db.record_sync_run(
+            device_id, "ok", bytes_sent=2048, tracks=3
+        )
+        self.assertGreater(finished, running)
+        rows = self.db._conn.execute(
+            "SELECT status, bytes, tracks, finished_at FROM sync_runs ORDER BY id"
+        ).fetchall()
+        self.assertEqual(rows[0]["status"], "running")
+        self.assertIsNone(rows[0]["finished_at"])
+        self.assertEqual(rows[1]["status"], "ok")
+        self.assertEqual(rows[1]["bytes"], 2048)
+        self.assertEqual(rows[1]["tracks"], 3)
+        self.assertIsNotNone(rows[1]["finished_at"])
+
+    def test_hash_cache_round_trip_and_update(self):
+        self.assertEqual(self.db.sync_hashes(), {})
+        self.db.set_sync_hash("/music/01 First Light.mp3", 111, 222, "abc")
+        self.assertEqual(
+            self.db.sync_hashes(),
+            {"/music/01 First Light.mp3": (111, 222, "abc")},
+        )
+        self.db.set_sync_hash("/music/01 First Light.mp3", 333, 444, "def")
+        self.assertEqual(
+            self.db.sync_hashes(),
+            {"/music/01 First Light.mp3": (333, 444, "def")},
+        )
+
+
+class CurationTimestampTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "library.db"
+        self.db = Database(self.path)
+        self.db.upsert_track(make_record("/music/01 First Light.mp3", title="First Light"))
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def _timestamp(self, table: str, row_id: int) -> float:
+        return self.db._conn.execute(
+            f"SELECT curation_updated_at FROM {table} WHERE id = ?", (row_id,)
+        ).fetchone()["curation_updated_at"]
+
+    def test_track_rating_and_favorite_set_timestamp(self):
+        track = self.db.tracks()[0]
+        self.assertEqual(self._timestamp("tracks", track.id), 0)
+        before = time.time()
+        self.db.set_track_rating(track.id, 5)
+        after = time.time()
+        stamp = self._timestamp("tracks", track.id)
+        self.assertGreaterEqual(stamp, before)
+        self.assertLessEqual(stamp, after)
+
+        self.db._conn.execute(
+            "UPDATE tracks SET curation_updated_at = 0 WHERE id = ?", (track.id,)
+        )
+        self.db._conn.commit()
+        self.db.set_track_favorite(track.id, True)
+        self.assertGreater(self._timestamp("tracks", track.id), 0)
+        self.assertTrue(self.db.track(track.id).favorite)
+
+    def test_album_rating_and_favorite_set_timestamp(self):
+        album = self.db.albums()[0]
+        self.assertEqual(self._timestamp("albums", album.id), 0)
+        self.db.set_album_rating(album.id, 4)
+        self.assertGreater(self._timestamp("albums", album.id), 0)
+        self.db._conn.execute(
+            "UPDATE albums SET curation_updated_at = 0 WHERE id = ?", (album.id,)
+        )
+        self.db._conn.commit()
+        self.db.set_album_favorite(album.id, True)
+        self.assertGreater(self._timestamp("albums", album.id), 0)
+        self.assertTrue(next(a for a in self.db.albums() if a.id == album.id).favorite)
+
+    def test_artist_favorite_sets_timestamp(self):
+        artist = self.db.artists()[0]
+        self.assertEqual(self._timestamp("artists", artist.id), 0)
+        self.db.set_artist_favorite(artist.id, True)
+        self.assertGreater(self._timestamp("artists", artist.id), 0)
+        self.assertTrue(self.db.artist(artist.id).favorite)
+
+
+class SyncMigrationTest(unittest.TestCase):
+    OLD_SCHEMA = """
+        CREATE TABLE artists (
+            id         INTEGER PRIMARY KEY,
+            name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            image_path TEXT,
+            favorite   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE albums (
+            id             INTEGER PRIMARY KEY,
+            title          TEXT NOT NULL COLLATE NOCASE,
+            artist_id      INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+            year           INTEGER,
+            art_path       TEXT,
+            is_compilation INTEGER NOT NULL DEFAULT 0,
+            release_type   TEXT,
+            rating         INTEGER NOT NULL DEFAULT 0,
+            favorite       INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (title, artist_id)
+        );
+        CREATE TABLE tracks (
+            id         INTEGER PRIMARY KEY,
+            path       TEXT NOT NULL UNIQUE,
+            title      TEXT NOT NULL COLLATE NOCASE,
+            artist_id  INTEGER REFERENCES artists(id) ON DELETE SET NULL,
+            album_id   INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+            track_no   INTEGER,
+            disc_no    INTEGER,
+            genre      TEXT COLLATE NOCASE,
+            subgenre   TEXT COLLATE NOCASE,
+            rating     INTEGER NOT NULL DEFAULT 0,
+            favorite   INTEGER NOT NULL DEFAULT 0,
+            year       INTEGER,
+            duration   REAL,
+            bitrate    INTEGER,
+            samplerate INTEGER,
+            channels   INTEGER,
+            size       INTEGER,
+            mtime      REAL,
+            added_at   REAL NOT NULL DEFAULT 0,
+            rg_track_gain REAL,
+            rg_track_peak REAL,
+            rg_album_gain REAL,
+            play_count INTEGER NOT NULL DEFAULT 0,
+            last_played REAL
+        );
+        INSERT INTO artists (id, name) VALUES (1, 'Old Artist');
+        INSERT INTO albums (id, title, artist_id) VALUES (1, 'Old Album', 1);
+        INSERT INTO tracks (id, path, title, artist_id, album_id)
+        VALUES (1, '/music/old.mp3', 'Old Song', 1, 1);
+    """
+
+    def test_old_database_upgrades_in_place_without_rescan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            conn = sqlite3.connect(path)
+            conn.executescript(self.OLD_SCHEMA)
+            conn.commit()
+            conn.close()
+
+            db = Database(path)
+            try:
+                self.assertEqual(db.stats()["tracks"], 1)
+                for table in ("tracks", "albums", "artists"):
+                    columns = {
+                        row["name"]
+                        for row in db._conn.execute(f"PRAGMA table_info({table})")
+                    }
+                    self.assertIn("curation_updated_at", columns)
+
+                self.assertEqual(db.stats()["tracks"], 1)
+                track = db.tracks()[0]
+                stamp = db._conn.execute(
+                    "SELECT curation_updated_at FROM tracks WHERE id = ?",
+                    (track.id,),
+                ).fetchone()["curation_updated_at"]
+                self.assertEqual(stamp, 0)
+                db.set_track_rating(track.id, 3)
+                self.assertGreater(
+                    db._conn.execute(
+                        "SELECT curation_updated_at FROM tracks WHERE id = ?",
+                        (track.id,),
+                    ).fetchone()["curation_updated_at"],
+                    0,
+                )
+
+                tables = {
+                    row["name"]
+                    for row in db._conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+                for table in (
+                    "sync_devices",
+                    "sync_profiles",
+                    "sync_hashes",
+                    "sync_reports",
+                    "sync_runs",
+                ):
+                    self.assertIn(table, tables)
+
+                device_id = db.create_sync_device("Old Phone", "hash")
+                self.assertIsNotNone(db.sync_device(device_id))
+            finally:
+                db.close()
+
+            # Reopening an already-migrated database is a no-op.
+            db = Database(path)
+            try:
+                self.assertEqual(db.stats()["tracks"], 1)
+                columns = {
+                    row["name"]
+                    for row in db._conn.execute("PRAGMA table_info(tracks)")
+                }
+                self.assertIn("curation_updated_at", columns)
+            finally:
+                db.close()
+
+
+class SyncHashCacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(Path(self.tmp.name) / "library.db")
+
+    def test_the_cache_is_loaded_once_and_kept_up_to_date(self):
+        db = self.db
+        self.assertEqual(db.sync_hashes(), {})
+        db.set_sync_hash("/music/a.mp3", 1, 10, "abc")
+        # Same mapping object: the manifest hashes 9000 tracks per run and must
+        # not re-read the whole table for each one.
+        self.assertIs(db.sync_hashes(), db.sync_hashes())
+        self.assertEqual(db.sync_hashes()["/music/a.mp3"], (1, 10, "abc"))
+        db.set_sync_hash("/music/a.mp3", 2, 20, "def")
+        self.assertEqual(db.sync_hashes()["/music/a.mp3"], (2, 20, "def"))
+
+
+class StaleSyncRunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(Path(self.tmp.name) / "library.db")
+        self.device_id = self.db.create_sync_device("Pixel", "hash")
+
+    def test_a_run_left_open_is_closed_on_the_next_start(self):
+        self.db.record_sync_run(self.device_id, "running")
+        self.assertEqual(self.db.close_stale_sync_runs(), 1)
+        row = self.db._conn.execute(
+            "SELECT status, finished_at FROM sync_runs"
+        ).fetchone()
+        self.assertEqual(row["status"], "interrupted")
+        self.assertIsNotNone(row["finished_at"])
+        # Nothing left to do the second time.
+        self.assertEqual(self.db.close_stale_sync_runs(), 0)

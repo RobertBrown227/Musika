@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,8 @@ import mutagen
 
 TIMESTAMP = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 OFFSET = re.compile(r"\[offset:\s*([+-]?\d+)\]", re.IGNORECASE)
+LOCAL_CACHE_LIMIT = 64
+_LOCAL_CACHE: "OrderedDict[tuple, Lyrics]" = OrderedDict()
 
 EMBEDDED_KEYS = (
     "LYRICS",
@@ -34,18 +37,21 @@ class Lyrics:
     lines: list[LyricLine] = field(default_factory=list)
     synced: bool = False
     source: str = ""
+    _times: list[float] = field(default_factory=list, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._times = [
+            float(line.time) for line in self.lines if line.time is not None
+        ]
 
     def __bool__(self) -> bool:
         return bool(self.lines)
 
     def index_at(self, position: float) -> int:
         """Index of the line that should be highlighted, or -1."""
-        if not self.synced:
+        if not self.synced or not self._times:
             return -1
-        times = [line.time for line in self.lines if line.time is not None]
-        if not times:
-            return -1
-        index = bisect.bisect_right(times, position + 0.05) - 1
+        index = bisect.bisect_right(self._times, position + 0.05) - 1
         return max(0, index)
 
 
@@ -136,8 +142,35 @@ def _lrc_path(path: str) -> Optional[Path]:
     return None
 
 
-def load_lyrics(path: str) -> Lyrics:
-    """Load lyrics for a media file, preferring timed .lrc files."""
+def _cache_key(path: str) -> Optional[tuple]:
+    if not path:
+        return None
+    try:
+        media = os.stat(path)
+        media_key = (media.st_mtime_ns, media.st_size)
+    except OSError:
+        media_key = (0, 0)
+    lrc = _lrc_path(path)
+    lrc_key = (0, 0)
+    if lrc is not None:
+        try:
+            stat = lrc.stat()
+            lrc_key = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            pass
+    return (path, *media_key, *lrc_key)
+
+
+def _remember(key: Optional[tuple], value: Lyrics) -> None:
+    if key is None:
+        return
+    _LOCAL_CACHE[key] = value
+    _LOCAL_CACHE.move_to_end(key)
+    while len(_LOCAL_CACHE) > LOCAL_CACHE_LIMIT:
+        _LOCAL_CACHE.popitem(last=False)
+
+
+def _load_lyrics_uncached(path: str) -> Lyrics:
     lrc = _lrc_path(path) if path else None
     if lrc is not None:
         try:
@@ -157,3 +190,16 @@ def load_lyrics(path: str) -> Lyrics:
             parsed.source = "tag"
             return parsed
     return Lyrics()
+
+
+def load_lyrics(path: str) -> Lyrics:
+    """Load lyrics for a media file, preferring timed .lrc files."""
+    key = _cache_key(path)
+    if key is not None:
+        cached = _LOCAL_CACHE.get(key)
+        if cached is not None:
+            _LOCAL_CACHE.move_to_end(key)
+            return cached
+    lyrics = _load_lyrics_uncached(path)
+    _remember(key, lyrics)
+    return lyrics

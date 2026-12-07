@@ -142,18 +142,7 @@ class TrackRow(Gtk.Box):
         player.connect("playing-changed", lambda *_: self._update_playing())
         player.connect("queue-changed", lambda *_: self._update_playing())
 
-        # GtkWidget does not notify on ::width, and a row is normally bound
-        # before it is allocated. Poll the allocation once per frame while the
-        # row is mapped; GTK removes tick callbacks automatically on unmap.
         self._density_width = -1
-        self.add_tick_callback(self._density_tick)
-
-    def _density_tick(self, _widget, _clock) -> bool:
-        width = self.get_width()
-        if width != self._density_width:
-            self._density_width = width
-            self._update_density(width)
-        return True
 
     def _update_density(self, width: int | None = None) -> None:
         width = self.get_width() if width is None else width
@@ -161,6 +150,12 @@ class TrackRow(Gtk.Box):
         self.plays_label.set_visible(
             bool(self._track and self._track.play_count) and width >= 820
         )
+
+    def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
+        Gtk.Widget.do_size_allocate(self, width, height, baseline)
+        if width != self._density_width:
+            self._density_width = width
+            self._update_density(width)
 
     def set_context_callback(self, callback) -> None:
         self._context_cb = callback

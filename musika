@@ -3,6 +3,9 @@
 set -e
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 export PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+# Fewer malloc arenas keeps the process heap measurably smaller; the app's
+# threads are not allocation-bound enough to justify one arena each.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 WEBKIT_GIR="${HOME}/.local/share/musika/webkit6/usr/lib/x86_64-linux-gnu/girepository-1.0"
 if [ -d "$WEBKIT_GIR" ] \
     && ! find /usr/lib /usr/lib64 /usr/local/lib \

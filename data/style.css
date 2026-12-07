@@ -1113,3 +1113,44 @@ progressbar.resume-progress progress {
 .reduced-motion .health-metadata-row {
   transition: none;
 }
+
+/* ----------------------------------------------------------- pair device */
+
+.pair-device {
+  padding: 20px 24px 24px 24px;
+}
+
+/* Scanners need the quiet zone to read as white, so the plate stays white in
+   both themes and only its shadow follows the theme. */
+.pair-qr-frame {
+  padding: 10px;
+  border-radius: 16px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 4px alpha(black, 0.18);
+  transition: opacity 150ms ease-out;
+}
+
+.pair-qr-frame.pair-qr-expired {
+  opacity: 0.3;
+}
+
+.pair-code {
+  font-family: monospace;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 3px;
+}
+
+.pair-url {
+  font-family: monospace;
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.pair-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.reduced-motion .pair-qr-frame {
+  transition: none;
+}

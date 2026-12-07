@@ -9,3 +9,11 @@ demo-library/
 
 # Library audit reports generated from the user's own collection
 tools/library/*-audit.csv
+
+# Android / Gradle (mobile/)
+mobile/.gradle/
+mobile/**/build/
+mobile/local.properties
+.kotlin
+*.apk
+*.aab

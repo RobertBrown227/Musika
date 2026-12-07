@@ -134,6 +134,20 @@ class TrackRowTest(unittest.TestCase):
         self.assertFalse(row.actions.favorite.get_active())
         self.assertTrue(row.actions.reveal.has_css_class("actions-hidden"))
 
+    def test_size_allocate_updates_density_without_a_frame_tick(self):
+        row = make_row(
+            Track(
+                id=1, path="/music/a.mp3", title="A", album="An Album",
+                play_count=2,
+            )
+        )
+        row.do_size_allocate(720, 40, -1)
+        self.assertFalse(row.album_label.get_visible())
+        self.assertFalse(row.plays_label.get_visible())
+        row.do_size_allocate(1000, 40, -1)
+        self.assertTrue(row.album_label.get_visible())
+        self.assertTrue(row.plays_label.get_visible())
+
     def test_density_hides_album_below_900_and_returns_at_1000(self):
         track = Track(
             id=1, path="/music/a.mp3", title="A", album="An Album", play_count=3

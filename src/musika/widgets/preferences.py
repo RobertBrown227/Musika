@@ -23,6 +23,8 @@ REPLAYGAIN_MODES = (
 )
 THEMES = (("system", "System"), ("light", "Light"), ("dark", "Dark"))
 
+SYNC_PORT_HINT = "0 picks a random port. A fixed port must be between 1024 and 65535."
+
 
 def _short_path(path: str) -> str:
     home = os.path.expanduser("~")
@@ -37,6 +39,37 @@ def _human_size(size: float) -> str:
     return f"{size:.1f} GB"
 
 
+def validate_sync_port(value) -> int:
+    """Return a usable sync port or raise ``ValueError``.
+
+    ``0`` means "let the OS choose a random port". Anything else must be in
+    the unprivileged range so the desktop never needs root to bind it.
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("Port must be a whole number") from None
+    if port != 0 and not 1024 <= port <= 65535:
+        raise ValueError("Port must be 0 or between 1024 and 65535")
+    return port
+
+
+def sync_status_text(server) -> str:
+    """One-line server status for the Preferences row."""
+    running = bool(server is not None and getattr(server, "running", False))
+    if not running:
+        return "Stopped"
+    address = getattr(server, "address", None)
+    if isinstance(address, (tuple, list)) and len(address) >= 2:
+        host, port = address[0], address[1]
+    else:
+        host = getattr(server, "_host", "") or ""
+        port = getattr(server, "port", 0) or 0
+    if host:
+        return f"Running on {host}:{port}"
+    return f"Running on port {port}"
+
+
 class PreferencesDialog(Adw.PreferencesDialog):
     __gtype_name__ = "MusikaPreferencesDialog"
 
@@ -47,6 +80,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self.player = player
         self.config = library.config
         self._syncing_grid = False
+        self._syncing_sync_port = False
 
         self.add(self._library_page())
         self.add(self._playback_page())
@@ -88,6 +122,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         actions.add(health_row)
         page.add(actions)
 
+        page.add(self._sync_group())
         page.add(self._backup_group())
         self._folders_page = page
         self._reload_folders()
@@ -206,6 +241,14 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._tray.set_active(bool(self.config.get("close_to_tray", True)))
         self._tray.connect("notify::active", self._on_close_to_tray)
         group.add(self._tray)
+
+        self._low_memory = Adw.SwitchRow(
+            title="Low-memory rendering",
+            subtitle="Uses Cairo instead of GL. Restart Musika to apply.",
+        )
+        self._low_memory.set_active(bool(self.config.get("low_memory", True)))
+        self._low_memory.connect("notify::active", self._on_low_memory_changed)
+        group.add(self._low_memory)
         page.add(group)
 
         content = Adw.PreferencesGroup(title="Content")
@@ -280,6 +323,198 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _open_health(self, _row) -> None:
         self.close()
         self.win.show_view("health")
+
+    # ---------------------------------------------------------------- sync
+
+    def _sync_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Sync",
+            description="Phones on the same Wi-Fi can sync while the server runs. "
+            "Only use on a network you trust; never expose this port to the internet.",
+        )
+
+        status_row = Adw.ActionRow(
+            title="Local sync server",
+            subtitle="Starts only while Musika is open",
+        )
+        status_row.add_prefix(Gtk.Image(icon_name="network-transmit-receive-symbolic"))
+        self._sync_status_label = Gtk.Label()
+        self._sync_status_label.add_css_class("dim-label")
+        status_row.add_suffix(self._sync_status_label)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_valign(Gtk.Align.CENTER)
+        self._sync_start_button = Gtk.Button(label="Start server")
+        self._sync_start_button.add_css_class("pill")
+        self._sync_start_button.connect("clicked", self._on_sync_start)
+        buttons.append(self._sync_start_button)
+        self._sync_stop_button = Gtk.Button(label="Stop server")
+        self._sync_stop_button.add_css_class("pill")
+        self._sync_stop_button.connect("clicked", self._on_sync_stop)
+        buttons.append(self._sync_stop_button)
+        status_row.add_suffix(buttons)
+        group.add(status_row)
+
+        self._sync_port_row = Adw.SpinRow.new_with_range(0, 65535, 1)
+        self._sync_port_row.set_title("Port")
+        self._sync_port_row.set_subtitle(SYNC_PORT_HINT)
+        self._sync_port_row.set_digits(0)
+        self._syncing_sync_port = True
+        self._sync_port_row.set_value(float(self.config.get("sync_port", 0) or 0))
+        self._syncing_sync_port = False
+        self._sync_port_row.connect("notify::value", self._on_sync_port_changed)
+        group.add(self._sync_port_row)
+
+        self._sync_start_on_launch = Adw.SwitchRow(
+            title="Start sync server on launch",
+            subtitle="Only starts automatically once a phone has been paired",
+        )
+        self._sync_start_on_launch.set_active(
+            bool(self.config.get("sync_start_on_launch", False))
+        )
+        self._sync_start_on_launch.connect(
+            "notify::active", self._on_sync_start_on_launch_changed
+        )
+        group.add(self._sync_start_on_launch)
+
+        self._sync_allow_pairing = Adw.SwitchRow(
+            title="Allow new pairing",
+            subtitle="Turn this off after pairing. Existing phones keep working.",
+        )
+        self._sync_allow_pairing.set_active(
+            bool(self.config.get("sync_allow_pairing", True))
+        )
+        self._sync_allow_pairing.connect(
+            "notify::active", self._on_sync_allow_pairing_changed
+        )
+        group.add(self._sync_allow_pairing)
+
+        self.refresh_sync_status()
+        return group
+
+    def _sync_server(self):
+        server = getattr(self.win, "_sync_server", None)
+        if server is not None:
+            return server
+        checker = getattr(self.win, "sync_server_running", None)
+        try:
+            running = bool(checker()) if callable(checker) else False
+        except Exception:
+            running = False
+        if not running:
+            return None
+        getter = getattr(self.win, "get_sync_server", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:
+                return None
+        return None
+
+    def refresh_sync_status(self) -> None:
+        label = getattr(self, "_sync_status_label", None)
+        if label is None:
+            return
+        server = self._sync_server()
+        running = bool(server is not None and getattr(server, "running", False))
+        if not running:
+            checker = getattr(self.win, "sync_server_running", None)
+            try:
+                running = bool(checker()) if callable(checker) else False
+            except Exception:
+                running = False
+        label.set_text(sync_status_text(server) if running else "Stopped")
+        start = getattr(self, "_sync_start_button", None)
+        stop = getattr(self, "_sync_stop_button", None)
+        if start is not None:
+            start.set_sensitive(not running)
+        if stop is not None:
+            stop.set_sensitive(running)
+
+    def _set_sync_busy(self, busy: bool) -> None:
+        for button in (
+            getattr(self, "_sync_start_button", None),
+            getattr(self, "_sync_stop_button", None),
+        ):
+            if button is not None:
+                button.set_sensitive(not busy)
+
+    def _on_sync_start(self, _button=None) -> None:
+        self._set_sync_busy(True)
+        label = getattr(self, "_sync_status_label", None)
+        if label is not None:
+            label.set_text("Starting…")
+        starter = getattr(self.win, "start_sync_server_async", None)
+        if callable(starter):
+            starter(self._on_sync_started)
+            return
+        self._on_sync_started(None, "The sync server is not available in this window")
+
+    def _on_sync_started(self, _server, error: str) -> bool:
+        self._set_sync_busy(False)
+        if error:
+            self.win.toast(f"Could not start the sync server: {error}")
+        self.refresh_sync_status()
+        return False
+
+    def _on_sync_stop(self, _button=None) -> None:
+        self._set_sync_busy(True)
+        label = getattr(self, "_sync_status_label", None)
+        if label is not None:
+            label.set_text("Stopping…")
+        stopper = getattr(self.win, "stop_sync_server_async", None)
+        if callable(stopper):
+            stopper(self._on_sync_stopped)
+            return
+        self.win.stop_sync_server()
+        self._on_sync_stopped()
+
+    def _on_sync_stopped(self) -> bool:
+        self._set_sync_busy(False)
+        self.refresh_sync_status()
+        return False
+
+    def _on_sync_port_changed(self, row, _param) -> None:
+        if self._syncing_sync_port:
+            return
+        try:
+            port = validate_sync_port(int(row.get_value()))
+        except ValueError as exc:
+            row.add_css_class("error")
+            row.set_subtitle(str(exc))
+            return
+        row.remove_css_class("error")
+        row.set_subtitle(SYNC_PORT_HINT)
+        self.config.set("sync_port", port)
+        server = self._sync_server()
+        if server is not None and getattr(server, "running", False):
+            self.win.toast("Restart the sync server to use the new port")
+
+    def _on_sync_start_on_launch_changed(self, row, _param) -> None:
+        value = bool(row.get_active())
+        self.config.set("sync_start_on_launch", value)
+        if value and not self._has_sync_devices():
+            self.win.toast("The server starts on launch after a phone is paired")
+
+    def _on_sync_allow_pairing_changed(self, row, _param) -> None:
+        allow = bool(row.get_active())
+        self.config.set("sync_allow_pairing", allow)
+        if not allow:
+            # The server has no pairing switch of its own; dropping the live
+            # one-time code makes an in-flight POST /v1/pair fail closed while
+            # every already-paired device keeps its secret.
+            try:
+                from ..sync.pairing import clear_pair_code
+
+                clear_pair_code()
+            except Exception:
+                pass
+
+    def _has_sync_devices(self) -> bool:
+        try:
+            return bool(self.library.db.sync_devices())
+        except Exception:
+            return False
 
     # --------------------------------------------------------- backup/restore
 
@@ -576,6 +811,10 @@ class PreferencesDialog(Adw.PreferencesDialog):
         action = getattr(self.win, "_close_to_tray_action", None)
         if action is not None:
             action.set_state(GLib.Variant.new_boolean(value))
+
+    def _on_low_memory_changed(self, row, _param) -> None:
+        self.config.set("low_memory", bool(row.get_active()))
+        self.win.toast("Restart Musika to apply low-memory rendering")
 
     def _on_grid_size_changed(self, row, _param) -> None:
         if self._syncing_grid:

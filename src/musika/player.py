@@ -115,7 +115,7 @@ class Player(GObject.Object):
         self._playbin.connect("about-to-finish", self._on_about_to_finish)
         self._setup_equalizer()
         self._apply_volume()
-        self._tick_source = GLib.timeout_add(200, self._tick)
+        self._tick_source = GLib.timeout_add(1000, self._tick)
 
     # ---------------------------------------------------------------- playback
 
@@ -781,9 +781,25 @@ class Player(GObject.Object):
 
     def _tick(self) -> bool:
         try:
+            was_playing = self._playing
             state = self._playbin.get_state(0)[1]
-            self._set_playing(state == Gst.State.PLAYING)
+            playing = state == Gst.State.PLAYING
+            self._set_playing(playing)
             if self._stream_pending:
+                return True
+            if not playing:
+                # A paused seek or pause should update the UI once, then the
+                # 5 Hz poll can go quiet until playback resumes.
+                if was_playing:
+                    current = self.current
+                    if current is not None and not current.is_radio:
+                        ok, position = self._playbin.query_position(Gst.Format.TIME)
+                        if ok:
+                            self.emit(
+                                "position-changed",
+                                position / Gst.SECOND,
+                                self._duration,
+                            )
                 return True
             current = self.current
             if current is not None and not current.is_radio:

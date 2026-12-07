@@ -52,6 +52,15 @@ class LyricsFileTest(unittest.TestCase):
             self.assertEqual(lyrics.lines[0].text, "Hello")
             self.assertEqual(lyrics.source, "lrc")
 
+    def test_repeated_lookup_uses_the_parsed_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media = Path(tmp) / "song.mp3"
+            media.write_bytes(b"not audio")
+            media.with_suffix(".lrc").write_text("[00:01.00]Hello\n", encoding="utf-8")
+            first = load_lyrics(str(media))
+            second = load_lyrics(str(media))
+            self.assertIs(first, second)
+
     def test_missing_lyrics_is_not_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             media = Path(tmp) / "song.mp3"

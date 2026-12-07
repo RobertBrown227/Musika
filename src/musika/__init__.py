@@ -47,7 +47,7 @@ _prepare_webkit_typelibs()
 
 APP_ID = "io.github.musika.Musika"
 APP_NAME = "Musika"
-APP_VERSION = "1.3"
+APP_VERSION = "1.6"
 APP_ICON = APP_ID
 
 __all__ = ["APP_ID", "APP_NAME", "APP_VERSION", "APP_ICON"]

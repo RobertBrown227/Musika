@@ -57,19 +57,32 @@ class CoverStore:
     the GTK main thread. Requests for the same file and size share one decode.
     """
 
-    def __init__(self, root: Path, memory_limit: int = 160, workers: int = 3) -> None:
+    def __init__(self, root: Path, memory_limit: int = 96, workers: int = 3) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._limit = memory_limit
+        # Textures are what widgets display; pixbufs are only intermediates or
+        # small backdrops. Keeping half as many pixbufs saves memory without
+        # evicting the visible grid.
+        self._pixbuf_limit = max(24, memory_limit // 2)
         self._cache: OrderedDict[tuple[str, int, float], GdkPixbuf.Pixbuf] = OrderedDict()
         self._textures: OrderedDict[tuple[str, int, float], Gdk.Texture] = OrderedDict()
         self._failed: set[tuple[str, int, float]] = set()
         self._pending: dict[tuple[str, int, float], list[Callable]] = {}
+        self._pixbuf_pending: dict[tuple[str, int, float], list[Callable]] = {}
         self._jobs: queue.Queue = queue.Queue()
+        self._pixbuf_jobs: queue.Queue = queue.Queue()
         self._generation = 0
         for index in range(max(1, int(workers))):
             thread = threading.Thread(
                 target=self._worker, name=f"musika-art-{index}", daemon=True
+            )
+            thread.start()
+        for index in range(max(1, int(workers) // 2)):
+            thread = threading.Thread(
+                target=self._pixbuf_worker,
+                name=f"musika-art-pixbuf-{index}",
+                daemon=True,
             )
             thread.start()
 
@@ -79,6 +92,7 @@ class CoverStore:
         self._textures.clear()
         self._failed.clear()
         self._pending.clear()
+        self._pixbuf_pending.clear()
 
     # ------------------------------------------------------------------ sync
 
@@ -148,6 +162,29 @@ class CoverStore:
         self._pending[key] = [callback]
         self._jobs.put((self._generation, key, size))
 
+    def pixbuf_async(
+        self,
+        art_path: Optional[str],
+        size: int,
+        callback: Callable[[Optional[GdkPixbuf.Pixbuf]], None],
+    ) -> None:
+        """Decode a cover to a pixbuf off the main thread, for Cairo mode."""
+        key = self._key(art_path, size)
+        if key is None or key in self._failed:
+            callback(None)
+            return
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            callback(cached)
+            return
+        waiting = self._pixbuf_pending.get(key)
+        if waiting is not None:
+            waiting.append(callback)
+            return
+        self._pixbuf_pending[key] = [callback]
+        self._pixbuf_jobs.put((self._generation, key, size))
+
     # --------------------------------------------------------------- workers
 
     def _worker(self) -> None:
@@ -155,16 +192,29 @@ class CoverStore:
             generation, key, size = self._jobs.get()
             if generation != self._generation:
                 continue
-            scaled = self._read_thumb(key, size)
-            if scaled is None:
-                try:
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(key[0])
-                    scaled = self._scale_crop(pixbuf, size)
-                except Exception:
-                    scaled = None
-                else:
-                    self._write_thumb(key, size, scaled)
+            scaled = self._load_pixbuf(key, size)
             GLib.idle_add(self._finish, generation, key, scaled)
+
+    def _pixbuf_worker(self) -> None:
+        while True:
+            generation, key, size = self._pixbuf_jobs.get()
+            if generation != self._generation:
+                continue
+            scaled = self._load_pixbuf(key, size)
+            GLib.idle_add(self._finish_pixbuf, generation, key, scaled)
+
+    def _load_pixbuf(
+        self, key: tuple[str, int, float], size: int
+    ) -> Optional[GdkPixbuf.Pixbuf]:
+        scaled = self._read_thumb(key, size)
+        if scaled is None:
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file(key[0])
+                scaled = self._scale_crop(pixbuf, size)
+            except Exception:
+                return None
+            self._write_thumb(key, size, scaled)
+        return scaled
 
     def _finish(
         self,
@@ -189,6 +239,26 @@ class CoverStore:
                 pass
         return False
 
+    def _finish_pixbuf(
+        self,
+        generation: int,
+        key: tuple[str, int, float],
+        pixbuf: Optional[GdkPixbuf.Pixbuf],
+    ) -> bool:
+        if generation != self._generation:
+            return False
+        if pixbuf is not None:
+            self._cache[key] = pixbuf
+            self._trim()
+        else:
+            self._failed.add(key)
+        for callback in self._pixbuf_pending.pop(key, []):
+            try:
+                callback(pixbuf)
+            except Exception:
+                pass
+        return False
+
     # --------------------------------------------------------------- helpers
 
     @staticmethod
@@ -202,7 +272,7 @@ class CoverStore:
         return (art_path, int(size), mtime)
 
     def _trim(self) -> None:
-        while len(self._cache) > self._limit:
+        while len(self._cache) > self._pixbuf_limit:
             self._cache.popitem(last=False)
         while len(self._textures) > self._limit:
             self._textures.popitem(last=False)

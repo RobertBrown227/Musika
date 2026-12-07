@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Any] = {
     "equalizer_bands": [0.0] * 10,
     "equalizer_user_presets": {},
     "color_scheme": "system",
+    "low_memory": True,
     "sidebar_visible": True,
     "assistant_session": "",
     "assistant_model": "",
@@ -59,6 +60,9 @@ DEFAULTS: dict[str, Any] = {
     "window_width": 1180,
     "window_height": 760,
     "window_maximized": False,
+    "sync_start_on_launch": False,
+    "sync_allow_pairing": True,
+    "sync_port": 0,
 }
 
 

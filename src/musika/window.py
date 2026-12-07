@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import random
 import threading
@@ -23,6 +24,7 @@ from .ui_scale import STEP, Metrics, clamp_scale
 from .widgets.global_search import GlobalSearch
 from .views.albums import AlbumPage, AlbumsView, compilation_summary
 from .views.biggrid import BigGridView
+from .views.devices import DevicesView
 from .views.favourites import FavouritesView
 from .views.artists import ArtistPage, ArtistsView
 from .views.assistant import AssistantPage
@@ -50,8 +52,36 @@ NAV_ITEMS = (
     ("artists", "Artists", "avatar-default-symbolic"),
     ("genres", "Genres", "folder-music-symbolic"),
     ("playlists", "Playlists", "view-list-symbolic"),
+    ("devices", "Devices", "phone-symbolic"),
     ("health", "Library Health", "dialog-warning-symbolic"),
 )
+
+PAIRING_DISABLED_MESSAGE = (
+    "New phone pairing is turned off — enable “Allow new pairing” in "
+    "Preferences → Library."
+)
+
+
+def should_start_sync_on_launch(config, device_count) -> bool:
+    """Start-on-launch is opt-in and only meaningful once a phone is paired."""
+    try:
+        enabled = bool(config.get("sync_start_on_launch", False))
+    except Exception:
+        return False
+    try:
+        count = int(device_count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return enabled and count > 0
+
+
+def configured_sync_port(config) -> int:
+    """The persisted port, or 0 (random) when it is missing or invalid."""
+    try:
+        port = int(config.get("sync_port", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return port if port == 0 or 1024 <= port <= 65535 else 0
 
 
 class MusikaWindow(Adw.ApplicationWindow):
@@ -77,6 +107,12 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._sleep_until_track = False
         self._sleep_volume = None
         self._sleep_track_handler = 0
+        self._sync_server = None
+        self._sync_launch_queued = False
+        self._sync_launch_attempted = False
+        self._usb_tunnel = None
+        self._usb_serial = ""
+        self._usb_port = 0
 
         config = library.config
         self.set_default_size(
@@ -97,6 +133,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self.library.connect("error", lambda _lib, message: self.toast(message))
         self.player.connect("error", lambda _p, message: self.toast(message))
         self.connect("close-request", self._on_close)
+        self.connect("realize", self._on_sync_realize)
 
         if config.get("window_maximized"):
             self.maximize()
@@ -140,6 +177,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "zoom-out": lambda: self._step_grid_scale(-STEP),
             "zoom-reset": lambda: self._set_grid_scale(1.0),
             "preferences": self.open_preferences,
+            "devices": self.open_devices,
             "quit-app": self.quit_app,
             "undo-tag-edit": self.undo_last_tag_edit,
         }
@@ -265,6 +303,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         view_section = Gio.Menu()
         view_section.append("Toggle Sidebar", "win.toggle-sidebar")
         view_section.append("Visualiser", "win.visualizer")
+        view_section.append("Devices", "win.devices")
         view_section.append("Mini Player", "win.mini-player")
         view_section.append("Zoom In", "win.zoom-in")
         view_section.append("Zoom Out", "win.zoom-out")
@@ -437,6 +476,7 @@ class MusikaWindow(Adw.ApplicationWindow):
             "artists": lambda: ArtistsView(self, self.library, self.player),
             "genres": lambda: GenresView(self, self.library, self.player),
             "playlists": lambda: PlaylistsView(self, self.library, self.player),
+            "devices": lambda: DevicesView(self, self.library, self.player),
             "health": lambda: HealthView(self, self.library, self.player),
             "search": lambda: SearchView(self, self.library, self.player),
         }
@@ -479,7 +519,7 @@ class MusikaWindow(Adw.ApplicationWindow):
     def show_view(self, name: str) -> None:
         if name not in ("home", "albums", "radio", "biggrid", "visualizer",
                         "favourites", "compilations", "songs", "artists", "genres",
-                        "playlists", "health", "history"):
+                        "playlists", "devices", "health", "history"):
             return
         self._current_view = name
         row = self.nav_rows.get(name)
@@ -582,6 +622,270 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_preferences_closed(self, *_args) -> None:
         self._preferences = None
         self._lyrics_dialog = None
+
+    # --------------------------------------------------------- devices / sync
+
+    def open_devices(self) -> None:
+        self.show_view("devices")
+
+    def get_sync_server(self):
+        """The lazily created local sync server; created, never started here."""
+        if self._sync_server is None:
+            from .sync.server import SyncServer
+
+            self._sync_server = SyncServer(self.library.db, self.library.config)
+        return self._sync_server
+
+    def sync_server_running(self) -> bool:
+        server = getattr(self, "_sync_server", None)
+        return bool(server is not None and getattr(server, "running", False))
+
+    def sync_allow_pairing(self) -> bool:
+        """Whether the Devices pairing entry point may issue a new code."""
+        try:
+            return bool(self.library.config.get("sync_allow_pairing", True))
+        except Exception:
+            return True
+
+    def start_sync_server(self, host: str | None = None):
+        """Start the sync server. Only call this from a worker thread."""
+        server = self.get_sync_server()
+        if not server.running:
+            if host:
+                server.start(host=host, port=configured_sync_port(self.library.config))
+            else:
+                server.start(port=configured_sync_port(self.library.config))
+            self._warm_sync_hashes()
+        return server
+
+    def _warm_sync_hashes(self) -> None:
+        """Hash the library in the background so the first manifest is quick."""
+        thread = getattr(self, "_sync_warm_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+
+        def work() -> None:
+            try:
+                from .sync.manifest import warm_hash_cache
+
+                warm_hash_cache(self.library.db)
+            except Exception:
+                logging.getLogger(__name__).debug("sync hash warm-up failed", exc_info=True)
+
+        thread = threading.Thread(target=work, name="musika-sync-warm", daemon=True)
+        self._sync_warm_thread = thread
+        thread.start()
+
+    def stop_sync_server(self) -> None:
+        """Stop the server if it is running; safe to call more than once."""
+        server = getattr(self, "_sync_server", None)
+        if server is not None and getattr(server, "running", False):
+            try:
+                server.stop()
+            except Exception:
+                pass
+
+    def start_sync_server_async(self, on_ready=None) -> None:
+        """Start the server off the GTK loop and call ``on_ready(server, error)``."""
+        server = self.get_sync_server()
+        if server.running:
+            if on_ready is not None:
+                on_ready(server, None)
+            return
+
+        def work() -> None:
+            try:
+                self.start_sync_server()
+            except Exception as exc:
+                error = str(exc) or "Could not start the sync server"
+                GLib.idle_add(self._sync_server_ready, on_ready, None, error)
+            else:
+                GLib.idle_add(self._sync_server_ready, on_ready, server, "")
+
+        threading.Thread(
+            target=work, name="musika-sync-server-start", daemon=True
+        ).start()
+
+    def ensure_sync_server(self, on_ready=None) -> None:
+        """Pairing entry point: enforce the pairing switch, then start the server."""
+        if not self.sync_allow_pairing():
+            if on_ready is not None:
+                self._sync_server_ready(on_ready, None, PAIRING_DISABLED_MESSAGE)
+            return
+        self.start_sync_server_async(on_ready)
+
+    def stop_sync_server_async(self, on_done=None) -> None:
+        """Stop the server on a worker and call ``on_done()`` on the main loop."""
+        server = getattr(self, "_sync_server", None)
+        if server is None or not getattr(server, "running", False):
+            if on_done is not None:
+                GLib.idle_add(self._sync_stop_done, on_done)
+            return
+
+        def work() -> None:
+            try:
+                self.stop_sync_server()
+            finally:
+                GLib.idle_add(self._sync_stop_done, on_done)
+
+        threading.Thread(
+            target=work, name="musika-sync-server-stop", daemon=True
+        ).start()
+
+    def _sync_server_ready(self, on_ready, server, error: str) -> bool:
+        if on_ready is not None:
+            try:
+                on_ready(server, error)
+            except Exception:
+                pass
+        return False
+
+    def _sync_stop_done(self, on_done) -> bool:
+        if on_done is not None:
+            try:
+                on_done()
+            except Exception:
+                pass
+        return False
+
+    # -------------------------------------------------------- USB transport
+
+    def usb_tunnel_active(self) -> bool:
+        tunnel = getattr(self, "_usb_tunnel", None)
+        return bool(tunnel is not None and getattr(tunnel, "active", False))
+
+    def has_usb_paired_device(self) -> bool:
+        try:
+            devices = self.library.db.sync_devices() or []
+        except Exception:
+            return False
+        for device in devices:
+            settings = device.get("settings") or {}
+            if isinstance(settings, dict) and settings.get("transport") == "usb":
+                return True
+        return False
+
+    def prepare_usb_tunnel(self, *, loopback_only: bool = False):
+        """Start the sync server and bridge it to the phone with adb reverse.
+
+        Runs on a worker thread: it shells out to adb. The returned port is the
+        one the phone's stored ``127.0.0.1`` URL must use. ``loopback_only``
+        keeps the server off the LAN, which is what an unattended launch should
+        do unless the user opted into the LAN server.
+        """
+        from .sync import adb as usb
+
+        adb = usb.find_adb(self.library.config)
+        if not adb:
+            raise usb.AdbError(
+                "adb was not found. Install Android platform-tools, then plug the "
+                "phone in with USB debugging on."
+            )
+        device = usb.choose_device(usb.adb_devices(adb))
+        port = configured_sync_port(self.library.config) or usb.free_port()
+        try:
+            # A stable port keeps the phone's saved loopback URL working on the
+            # next launch; random ports are only used when nothing is configured.
+            self.library.config.set("sync_port", port)
+        except Exception:
+            pass
+        server = self.start_sync_server(host="127.0.0.1" if loopback_only else None)
+        port = int(getattr(server, "port", port) or port)
+        self.stop_usb_tunnel()
+        tunnel = usb.UsbTunnel(adb, device["serial"], port).open()
+        self._usb_tunnel = tunnel
+        self._usb_serial = str(device.get("serial") or "")
+        self._usb_port = port
+        return server, self._usb_serial, port
+
+    def stop_usb_tunnel(self) -> None:
+        """Remove the adb reverse mapping; safe to call when none is active."""
+        tunnel = getattr(self, "_usb_tunnel", None)
+        self._usb_tunnel = None
+        self._usb_serial = ""
+        self._usb_port = 0
+        if tunnel is not None:
+            try:
+                tunnel.close()
+            except Exception:
+                pass
+
+    def usb_pairing_async(self, on_ready=None, *, loopback_only: bool = False) -> None:
+        """Prepare the tunnel off the GTK loop, then ``on_ready(server, serial, port, error)``."""
+
+        def work() -> None:
+            try:
+                server, serial, port = self.prepare_usb_tunnel(loopback_only=loopback_only)
+            except Exception as exc:
+                error = str(exc) or "USB sync is not available"
+                GLib.idle_add(self._usb_ready, on_ready, None, "", 0, error)
+            else:
+                GLib.idle_add(self._usb_ready, on_ready, server, serial, port, "")
+
+        threading.Thread(target=work, name="musika-usb-tunnel", daemon=True).start()
+
+    def _usb_ready(self, on_ready, server, serial, port, error) -> bool:
+        if on_ready is not None:
+            try:
+                on_ready(server, serial, port, error)
+            except Exception:
+                pass
+        return False
+
+    # --------------------------------------------------- launch sync lifecycle
+
+    def _on_sync_realize(self, *_args) -> None:
+        if self._sync_launch_queued:
+            return
+        self._sync_launch_queued = True
+        GLib.idle_add(self._maybe_start_sync_on_launch)
+
+    def _maybe_start_sync_on_launch(self) -> bool:
+        """Start once after the window is realised when the user opted in."""
+        if self._sync_launch_attempted:
+            return False
+        self._sync_launch_attempted = True
+        if getattr(self, "_quitting", False):
+            return False
+        try:
+            devices = len(self.library.db.sync_devices() or [])
+        except Exception:
+            devices = 0
+        start_usb = getattr(self, "usb_pairing_async", None)
+        if devices > 0 and callable(start_usb):
+            # A paired phone may be on the far end of a cable, with no Wi-Fi in
+            # common. Opening the tunnel is silent and costs nothing when adb or
+            # the cable is missing; the phone then falls back to loopback. The
+            # server stays on loopback unless the user asked for the LAN one.
+            start_usb(
+                self._on_launch_usb_ready,
+                loopback_only=not self.sync_start_on_launch_wanted(),
+            )
+            return False
+        if not should_start_sync_on_launch(self.library.config, devices):
+            return False
+        self.start_sync_server_async(self._on_launch_sync_ready)
+        return False
+
+    def _on_launch_sync_ready(self, _server, error: str) -> bool:
+        if error:
+            self.toast(f"Could not start the sync server: {error}")
+        return False
+
+    def _on_launch_usb_ready(self, _server, _serial, _port, error: str) -> bool:
+        if error:
+            # Silent by default: most launches happen with the cable unplugged.
+            logging.getLogger(__name__).debug("USB sync not connected: %s", error)
+            if self.sync_start_on_launch_wanted():
+                self.start_sync_server_async(self._on_launch_sync_ready)
+        return False
+
+    def sync_start_on_launch_wanted(self) -> bool:
+        try:
+            devices = len(self.library.db.sync_devices() or [])
+        except Exception:
+            devices = 0
+        return should_start_sync_on_launch(self.library.config, devices)
 
     # -------------------------------------------------- metadata and curation
 
@@ -959,6 +1263,8 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._quitting = True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_usb_tunnel()
+        self.stop_sync_server()
         app = self.get_application()
         if app is not None:
             app.quit()
@@ -1000,7 +1306,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         # only the visible view is refreshed; the rest reload when opened.
         self._stale_views = {
             "home", "albums", "biggrid", "favourites", "compilations", "songs",
-            "artists", "genres", "playlists", "health", "history",
+            "artists", "genres", "playlists", "devices", "health", "history",
         }
         self._reload_view(self._current_view)
         if getattr(self, "search_view", None) is not None:
@@ -1272,4 +1578,6 @@ class MusikaWindow(Adw.ApplicationWindow):
             return True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_usb_tunnel()
+        self.stop_sync_server()
         return False
