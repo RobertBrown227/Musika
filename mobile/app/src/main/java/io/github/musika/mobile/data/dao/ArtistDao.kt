@@ -18,6 +18,12 @@ interface ArtistDao {
     @Query("SELECT * FROM artists")
     suspend fun all(): List<ArtistEntity>
 
+    @Query(
+        "SELECT * FROM artists WHERE art_path IS NOT NULL AND art_path != '' " +
+            "ORDER BY track_count DESC, name COLLATE NOCASE LIMIT :limit",
+    )
+    suspend fun withArt(limit: Int): List<ArtistEntity>
+
     @Query("SELECT * FROM artists WHERE name = :name")
     suspend fun byName(name: String): ArtistEntity?
 
@@ -35,4 +41,7 @@ interface ArtistDao {
 
     @Query("UPDATE artists SET favorite = :favorite, curation_updated_at = :updatedAt WHERE name = :name")
     suspend fun updateFavorite(name: String, favorite: Boolean, updatedAt: Double)
+
+    @Query("UPDATE artists SET art_path = :artPath WHERE name = :name")
+    suspend fun updateArt(name: String, artPath: String)
 }

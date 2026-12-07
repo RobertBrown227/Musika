@@ -23,7 +23,7 @@ import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from .pairing import (
@@ -919,21 +919,18 @@ class SyncServer:
             self._art_built = 0.0
 
     def _build_art_index(self) -> dict[str, str]:
+        """Map every served image digest (album art and artist portraits) to a file."""
         index: dict[str, str] = {}
-        try:
-            albums = self.db.albums()
-        except Exception:
-            albums = []
         seen: set[str] = set()
-        for album in albums:
-            path = getattr(album, "art_path", None)
+
+        def add(path: Optional[str]) -> None:
             if not path or path in seen:
-                continue
+                return
             seen.add(path)
             try:
                 stat = os.stat(path)
             except OSError:
-                continue
+                return
             key = (int(stat.st_mtime_ns), int(stat.st_size))
             cached = self._art_digests.get(path)
             if cached and cached[0] == key[0] and cached[1] == key[1]:
@@ -942,9 +939,22 @@ class SyncServer:
                 try:
                     digest = sha256_file(path)
                 except OSError:
-                    continue
+                    return
                 self._art_digests[path] = (key[0], key[1], digest)
             index.setdefault(digest, path)
+
+        try:
+            albums = self.db.albums()
+        except Exception:
+            albums = []
+        for album in albums:
+            add(getattr(album, "art_path", None))
+        try:
+            artists = self.db.artists()
+        except Exception:
+            artists = []
+        for artist in artists:
+            add(getattr(artist, "image_path", None))
         with self._lock:
             self._art_index = index
             self._art_built = time.monotonic()

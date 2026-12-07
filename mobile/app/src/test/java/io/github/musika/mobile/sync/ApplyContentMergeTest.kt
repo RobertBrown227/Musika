@@ -66,4 +66,19 @@ class ApplyContentMergeTest {
         assertEquals(42.0, merged.curationUpdatedAt, 0.0001)
         assertEquals(0, merged.playCount)
     }
+
+    @Test
+    fun `artist portraits map by name and skip the ones that failed`() {
+        val artists = listOf(
+            ManifestArtist(name = "Aurora Fields", artSha256 = "sha-a"),
+            ManifestArtist(name = "Nadia Okonkwo", artSha256 = "sha-b"),
+            ManifestArtist(name = "No Portrait", artSha256 = null),
+        )
+        val artwork = mapOf("sha-a" to "/cache/art/a.jpg", "sha-b" to null)
+
+        assertEquals(
+            mapOf("Aurora Fields" to "/cache/art/a.jpg"),
+            ApplyContent.artistArt(artists, artwork),
+        )
+    }
 }

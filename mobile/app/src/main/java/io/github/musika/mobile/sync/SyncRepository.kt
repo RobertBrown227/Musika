@@ -75,7 +75,7 @@ class SyncRepository(
                 )
             }
 
-            val artwork = apply.ensureArtwork(client, tracks)
+            val artwork = apply.ensureArtwork(client, tracks, manifest.artists)
 
             var done = 0
             val batch = ArrayList<TrackEntity>(BATCH)
@@ -117,6 +117,7 @@ class SyncRepository(
 
             progress(SyncProgress("library", total, total, bytes))
             repository.rebuildAggregates()
+            repository.applyArtistArt(ApplyContent.artistArt(manifest.artists, artwork))
             apply.applyPlaylists(manifest)
 
             if (isCancelled()) {

@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilterChip
@@ -60,6 +62,7 @@ import io.github.musika.mobile.ui.components.playTracks
 private val PAGE = PagingConfig(pageSize = 60, prefetchDistance = 30, enablePlaceholders = false)
 
 private enum class LibrarySection(val label: String) {
+    Home("Home"),
     Albums("Albums"),
     Artists("Artists"),
     Songs("Songs"),
@@ -96,13 +99,13 @@ fun LibraryScreen(
                 )
             }
         })
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MusikaSpacing.screen),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = MusikaSpacing.screen),
             horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
         ) {
-            LibrarySection.entries.forEachIndexed { index, entry ->
+            items(LibrarySection.entries.size) { index ->
+                val entry = LibrarySection.entries[index]
                 FilterChip(
                     selected = section == index,
                     onClick = { section = index },
@@ -112,6 +115,14 @@ fun LibraryScreen(
         }
         Spacer(Modifier.height(MusikaSpacing.sm))
         when (current) {
+            LibrarySection.Home -> HomeSection(
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                playbackState = playbackState,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist,
+            )
             LibrarySection.Albums -> AlbumGrid(repository, onOpenAlbum)
             LibrarySection.Artists -> ArtistList(repository, onOpenArtist)
             LibrarySection.Songs -> SongList(repository, storage, playback, playbackState)

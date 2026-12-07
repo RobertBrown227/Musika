@@ -1,13 +1,9 @@
 package io.github.musika.mobile.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalContext
 import io.github.musika.mobile.design.LocalMusikaMotion
 import io.github.musika.mobile.design.rememberMusikaMotion
 
@@ -15,27 +11,22 @@ import io.github.musika.mobile.design.rememberMusikaMotion
  * Musika Mobile theme.
  *
  * - Material 3 colour schemes, light and dark.
- * - Dynamic colour from the wallpaper on API 31+, with a designed cyan/magenta
- *   fallback that is used on older devices and when the user turns dynamic
- *   colour off (Settings lands in a later ticket).
+ * - No wallpaper dynamic colour: each screen's accent comes from the artwork on
+ *   it (see [io.github.musika.mobile.design.ArtPalette]), so a system tint would
+ *   only compete with the record. The schemes here are the neutral base plus the
+ *   cyan/magenta brand fallback for screens with no art.
  * - Expressive typography, shapes and motion tokens.
  * - Edge-to-edge is enabled by [MainActivity][io.github.musika.mobile.MainActivity];
  *   this theme only synchronises the system bar icon appearance.
  */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun MusikaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val scheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-
-        darkTheme -> MusikaDarkScheme
-        else -> MusikaLightScheme
-    }
+    val scheme = if (darkTheme) MusikaDarkScheme else MusikaLightScheme
     val motion = rememberMusikaMotion()
 
     CompositionLocalProvider(LocalMusikaMotion provides motion) {

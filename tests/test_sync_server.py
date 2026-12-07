@@ -609,6 +609,20 @@ class SyncServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 401)
 
+    def test_artist_portraits_are_served_by_hash(self) -> None:
+        portrait = b"\xff\xd8\xff\xe0" + b"portrait-bytes" * 400
+        path = self.root / "music" / "aurora.jpg"
+        path.write_bytes(portrait)
+        artist = next(a for a in self.db.artists() if a.name == "Aurora Fields")
+        self.db.set_artist_image(artist.id, str(path))
+        self.server.refresh_art_index()
+        sha = hashlib.sha256(portrait).hexdigest()
+
+        status, headers, data = self.request("GET", f"/v1/art/{sha}")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, portrait)
+        self.assertEqual(headers["Content-Type"], "image/jpeg")
+
     def test_art_is_served_by_hash(self) -> None:
         status, headers, data = self.request("GET", f"/v1/art/{self.cover_sha}")
         self.assertEqual(status, 200)

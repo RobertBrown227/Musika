@@ -28,6 +28,12 @@ data class ArtistAggregate(
     @ColumnInfo(name = "curationUpdatedAt") val curationUpdatedAt: Double,
 )
 
+/** Album identity for the "recently added" shelf, in import order. */
+data class RecentAlbumKey(
+    @ColumnInfo(name = "album") val album: String,
+    @ColumnInfo(name = "album_artist") val albumArtist: String,
+)
+
 @Dao
 interface TrackDao {
 
@@ -36,6 +42,15 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun count(): Int
+
+    @Query("SELECT * FROM tracks WHERE last_played > 0 ORDER BY last_played DESC LIMIT :limit")
+    suspend fun recentlyPlayed(limit: Int): List<TrackEntity>
+
+    @Query(
+        "SELECT album, album_artist, MAX(imported_at) AS newest_at FROM tracks " +
+            "GROUP BY album, album_artist ORDER BY newest_at DESC LIMIT :limit",
+    )
+    suspend fun recentAlbumKeys(limit: Int): List<RecentAlbumKey>
 
     @Query("SELECT * FROM tracks")
     suspend fun all(): List<TrackEntity>

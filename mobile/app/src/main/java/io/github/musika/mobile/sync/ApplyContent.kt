@@ -22,9 +22,15 @@ class ApplyContent(
      * cache path for everything available afterwards; a failed cover never
      * fails a track.
      */
-    fun ensureArtwork(client: SyncClient, tracks: List<ManifestTrack>): Map<String, String?> {
+    fun ensureArtwork(
+        client: SyncClient,
+        tracks: List<ManifestTrack>,
+        artists: List<ManifestArtist> = emptyList(),
+    ): Map<String, String?> {
         val result = mutableMapOf<String, String?>()
-        val wanted = tracks.mapNotNull { it.artSha256.takeIf { sha -> !sha.isNullOrBlank() } }.toSet()
+        val wanted = (tracks.map { it.artSha256 } + artists.map { it.artSha256 })
+            .mapNotNull { sha -> sha?.takeIf { it.isNotBlank() } }
+            .toSet()
         for (sha in wanted) {
             val cached = artworkStore.path(sha)
             if (cached != null) {
@@ -44,6 +50,24 @@ class ApplyContent(
     }
 
     companion object {
+        /**
+         * Artist portraits already on disk, keyed by artist name. Only artists
+         * whose image the phone holds are returned, so a missing photo keeps the
+         * monogram fallback instead of a blank tile.
+         */
+        fun artistArt(
+            artists: List<ManifestArtist>,
+            artwork: Map<String, String?>,
+        ): Map<String, String> {
+            val result = mutableMapOf<String, String>()
+            for (artist in artists) {
+                if (artist.name.isBlank()) continue
+                val path = artist.artSha256?.let { artwork[it] } ?: continue
+                result[artist.name] = path
+            }
+            return result
+        }
+
         /** One manifest track as a Room row, preserving phone-only history. */
         fun toEntity(
             track: ManifestTrack,

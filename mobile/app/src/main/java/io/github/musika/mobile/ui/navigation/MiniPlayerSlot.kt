@@ -1,7 +1,9 @@
 package io.github.musika.mobile.ui.navigation
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -25,11 +27,12 @@ fun MiniPlayerSlot(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = MusikaSpacing.sm, vertical = MusikaSpacing.xs),
-        shape = MaterialTheme.shapes.large,
+            .padding(horizontal = MusikaSpacing.md, vertical = MusikaSpacing.sm),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 3.dp,
-        shadowElevation = 2.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
         content()
     }

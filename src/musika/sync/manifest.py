@@ -343,6 +343,65 @@ def _playlists(db, track_hashes: dict[int, str]) -> list[dict]:
     return playlists
 
 
+def _artist_images(
+    db,
+    included: list[dict],
+    art_hashes: dict[str, Optional[str]],
+    *,
+    cancel: Optional[threading.Event] = None,
+) -> list[dict]:
+    """Portraits for every artist named in the manifest.
+
+    The phone shows artist photos as page headers and in the artist grid, so
+    they travel with the manifest like album art. Only artists with a cached
+    portrait are listed; the rest fall back to a monogram on the phone.
+    """
+    names: set[str] = set()
+    for payload in included:
+        for key in ("artist", "album_artist"):
+            value = str(payload.get(key) or "").strip()
+            if value and value != "Unknown Artist":
+                names.add(value)
+    if not names:
+        return []
+
+    try:
+        rows = db.artists()
+    except Exception:
+        return []
+
+    entries: list[dict] = []
+    for artist in rows:
+        name = str(getattr(artist, "name", "") or "").strip()
+        path = getattr(artist, "image_path", None)
+        if not name or name not in names or not path:
+            continue
+        _check_cancel(cancel)
+        real = os.path.realpath(path)
+        if real not in art_hashes:
+            try:
+                art_hashes[real] = sha256_file(real, cancel=cancel)
+            except SyncCancelled:
+                raise
+            except OSError:
+                art_hashes[real] = None
+        digest = art_hashes[real]
+        if not digest:
+            continue
+        try:
+            size = int(os.stat(real).st_size)
+        except OSError:
+            continue
+        entries.append({
+            "name": name,
+            "art_sha256": digest,
+            "size": size,
+            "file": os.path.basename(real),
+        })
+    entries.sort(key=lambda item: (item["name"].casefold(), item["name"]))
+    return entries
+
+
 def build_manifest(
     db,
     device_id: str,
@@ -421,6 +480,9 @@ def build_manifest(
             "remove_missing": True,
         },
         "tracks": included,
+        "artists": _artist_images(db, included, art_hashes, cancel=cancel)
+        if include_art
+        else [],
         "playlists": _playlists(db, track_hashes),
         "excluded": excluded,
         "exclusions": {

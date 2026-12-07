@@ -62,6 +62,7 @@ data class SyncManifest(
     val library: ManifestLibrary? = null,
     val settings: ManifestSettings? = null,
     val tracks: List<ManifestTrack> = emptyList(),
+    val artists: List<ManifestArtist> = emptyList(),
     val playlists: List<ManifestPlaylist> = emptyList(),
     val excluded: List<ManifestExclusion> = emptyList(),
 )
@@ -103,6 +104,14 @@ data class ManifestLyrics(
     val synced: String? = null,
     val plain: String? = null,
     val source: String? = null,
+)
+
+@Serializable
+data class ManifestArtist(
+    val name: String = "",
+    @SerialName("art_sha256") val artSha256: String? = null,
+    val size: Long = 0,
+    val file: String? = null,
 )
 
 @Serializable

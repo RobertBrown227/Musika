@@ -5,7 +5,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
@@ -26,6 +32,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -37,6 +45,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.musika.mobile.data.AlbumEntity
@@ -45,7 +56,9 @@ import io.github.musika.mobile.data.LibraryRepository
 import io.github.musika.mobile.data.LibraryStorage
 import io.github.musika.mobile.data.PlaylistEntity
 import io.github.musika.mobile.data.TrackEntity
+import io.github.musika.mobile.design.ArtBackdrop
 import io.github.musika.mobile.design.MusikaSpacing
+import io.github.musika.mobile.design.rememberArtColors
 import io.github.musika.mobile.design.components.TrackRow
 import io.github.musika.mobile.playback.PlaybackController
 import io.github.musika.mobile.playback.PlaybackUiState
@@ -180,88 +193,95 @@ private fun DetailScaffold(
     favorite: Boolean = false,
     onFavorite: (() -> Unit)? = null,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-            },
-            actions = {
-                if (onFavorite != null) {
-                    IconButton(onClick = onFavorite) {
-                        Icon(
-                            imageVector = if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = if (favorite) "Remove from favourites" else "Add to favourites",
-                        )
-                    }
-                }
-            },
-        )
+    val colors = rememberArtColors(artPath)
+    val scope = rememberCoroutineScope()
+
+    ArtBackdrop(artPath = artPath, topAlpha = if (circle) 0.0f else 0.5f) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = MusikaSpacing.xxl),
         ) {
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MusikaSpacing.screen),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CoverArt(
+                if (circle) {
+                    ArtistHeader(
+                        title = title,
+                        subtitle = subtitle,
                         artPath = artPath,
                         seed = seed,
-                        modifier = Modifier.size(200.dp),
-                        shape = if (circle) CircleShape else MaterialTheme.shapes.extraLarge,
+                        onBack = onBack,
+                        favorite = favorite,
+                        onFavorite = onFavorite,
                     )
-                    Spacer(Modifier.height(MusikaSpacing.md))
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                } else {
+                    RecordHeader(
+                        title = title,
+                        subtitle = subtitle,
+                        artPath = artPath,
+                        seed = seed,
+                        onBack = onBack,
                     )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(MusikaSpacing.md))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically,
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = MusikaSpacing.screen,
+                            vertical = MusikaSpacing.lg,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // The one accent surface on the page: start playing.
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.accent,
+                        modifier = Modifier.clickable(
+                            enabled = tracks.isNotEmpty(),
+                        ) {
+                            playback.setShuffle(false)
+                            playTracks(playback, storage, tracks)
+                        },
                     ) {
-                        Button(
-                            onClick = {
-                                playback.setShuffle(false)
-                                playTracks(playback, storage, tracks)
-                            },
-                            enabled = tracks.isNotEmpty(),
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = MusikaSpacing.xl,
+                                vertical = MusikaSpacing.md,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MusikaSpacing.sm),
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.size(MusikaSpacing.xs))
-                            Text("Play")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                playback.setShuffle(true)
-                                playTracks(playback, storage, tracks)
-                            },
-                            enabled = tracks.isNotEmpty(),
-                        ) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null)
-                            Spacer(Modifier.size(MusikaSpacing.xs))
-                            Text("Shuffle")
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = colors.onAccent,
+                            )
+                            Text(
+                                "Play",
+                                color = colors.onAccent,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
                         }
                     }
-                    Spacer(Modifier.height(MusikaSpacing.lg))
+                    OutlinedButton(
+                        onClick = {
+                            playback.setShuffle(true)
+                            playTracks(playback, storage, tracks)
+                        },
+                        enabled = tracks.isNotEmpty(),
+                    ) {
+                        Icon(
+                            Icons.Filled.Shuffle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.size(MusikaSpacing.xs))
+                        Text("Shuffle")
+                    }
                 }
             }
-            items(tracks, key = { it.hash }) { track ->
+
+            items(tracks.size, key = { tracks[it].hash }) { index ->
+                val track = tracks[index]
                 TrackRow(
                     title = track.title,
                     artist = track.artist,
@@ -295,6 +315,151 @@ private fun DetailScaffold(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * An artist page opens on their face: the portrait runs full width behind the
+ * name, scrimmed into the page so the text stays readable. No cover tile, no
+ * circular crop, because the portrait is the point.
+ */
+@Composable
+private fun ArtistHeader(
+    title: String,
+    subtitle: String,
+    artPath: String?,
+    seed: Int,
+    onBack: () -> Unit,
+    favorite: Boolean,
+    onFavorite: (() -> Unit)?,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(360.dp),
+    ) {
+        CoverArt(
+            artPath = artPath,
+            seed = seed,
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+            contentDescription = null,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0x44000000),
+                        0.45f to Color(0x77000000),
+                        1.0f to MaterialTheme.colorScheme.background,
+                    ),
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = MusikaSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (onFavorite != null) {
+                IconButton(onClick = onFavorite) {
+                    Icon(
+                        imageVector = if (favorite) {
+                            Icons.Filled.Favorite
+                        } else {
+                            Icons.Filled.FavoriteBorder
+                        },
+                        contentDescription = if (favorite) {
+                            "Remove from favourites"
+                        } else {
+                            "Add to favourites"
+                        },
+                        tint = Color.White,
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = MusikaSpacing.screen),
+            verticalArrangement = Arrangement.spacedBy(MusikaSpacing.xs),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.8f),
+                )
+            }
+            Spacer(Modifier.height(MusikaSpacing.md))
+        }
+    }
+}
+
+@Composable
+private fun RecordHeader(
+    title: String,
+    subtitle: String,
+    artPath: String?,
+    seed: Int,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = MusikaSpacing.screen),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.padding(start = (-8).dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        }
+        Spacer(Modifier.height(MusikaSpacing.sm))
+        CoverArt(
+            artPath = artPath,
+            seed = seed,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .size(216.dp),
+            shape = MaterialTheme.shapes.large,
+            contentDescription = null,
+        )
+        Spacer(Modifier.height(MusikaSpacing.lg))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

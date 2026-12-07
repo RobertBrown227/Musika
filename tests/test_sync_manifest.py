@@ -422,3 +422,51 @@ class ManifestCancellationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtistImageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(self.root / "library.db")
+        self.addCleanup(self.db.close)
+        self.audio = self.root / "one.mp3"
+        self.audio.write_bytes(b"ID3-one" * 100)
+        self.db.upsert_track(
+            make_record(
+                str(self.audio),
+                title="One",
+                artist="Aurora Fields",
+                albumartist="Aurora Fields",
+                size=self.audio.stat().st_size,
+            )
+        )
+
+    def manifest(self) -> dict:
+        return build_manifest(self.db, "dev", Selection(all_tracks=True))
+
+    def test_an_artist_without_a_portrait_is_omitted(self) -> None:
+        self.assertEqual(self.manifest()["artists"], [])
+
+    def test_a_portrait_travels_with_its_hash_and_size(self) -> None:
+        portrait = self.root / "aurora.jpg"
+        portrait.write_bytes(b"\xff\xd8\xff\xe0" + b"p" * 900)
+        artist = next(a for a in self.db.artists() if a.name == "Aurora Fields")
+        self.db.set_artist_image(artist.id, str(portrait))
+
+        entry = self.manifest()["artists"][0]
+        self.assertEqual(entry["name"], "Aurora Fields")
+        self.assertEqual(entry["art_sha256"], hashlib.sha256(portrait.read_bytes()).hexdigest())
+        self.assertEqual(entry["size"], portrait.stat().st_size)
+        self.assertEqual(entry["file"], "aurora.jpg")
+
+    def test_art_can_be_turned_off_for_a_device(self) -> None:
+        portrait = self.root / "aurora.jpg"
+        portrait.write_bytes(b"\xff\xd8\xff\xe0" + b"p" * 900)
+        artist = next(a for a in self.db.artists() if a.name == "Aurora Fields")
+        self.db.set_artist_image(artist.id, str(portrait))
+        manifest = build_manifest(
+            self.db, "dev", Selection(all_tracks=True), include_art=False
+        )
+        self.assertEqual(manifest["artists"], [])

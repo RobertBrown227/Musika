@@ -71,6 +71,25 @@ class LibraryRepository(val database: MusikaDatabase) {
     }
 
     suspend fun artist(name: String): ArtistEntity? = artists.byName(name)
+
+    // ------------------------------------------------------------- home shelves
+
+    /** Most recently played tracks, newest first. Empty on a fresh install. */
+    suspend fun recentlyPlayed(limit: Int = 8): List<TrackEntity> =
+        tracks.recentlyPlayed(limit)
+
+    /** Artists the desktop sent a portrait for, busiest first. */
+    suspend fun artistsWithArt(limit: Int = 12): List<ArtistEntity> =
+        artists.withArt(limit)
+
+    /** Albums in the order their newest track arrived on the phone. */
+    suspend fun recentlyAddedAlbums(limit: Int = 12): List<AlbumEntity> =
+        tracks.recentAlbumKeys(limit).mapNotNull { key ->
+            albums.byId(AlbumEntity.key(key.album, key.albumArtist))
+        }
+
+    /** Library size for the home header; real rows, not an estimate. */
+    suspend fun trackCount(): Int = tracks.count()
     suspend fun artistTracks(name: String): List<TrackEntity> = tracks.forArtist(name)
 
     suspend fun playlist(id: Long): PlaylistEntity? = playlists.byId(id)
@@ -182,6 +201,14 @@ class LibraryRepository(val database: MusikaDatabase) {
                 .forEach { tracks.deleteByPath(it.path) }
             if (scanned.isNotEmpty()) tracks.upsertAll(scanned)
             rebuildAggregatesLocked()
+        }
+    }
+
+    /** Point artist rows at their downloaded portraits, keyed by artist name. */
+    suspend fun applyArtistArt(paths: Map<String, String>) {
+        if (paths.isEmpty()) return
+        database.withTransaction {
+            for ((name, path) in paths) artists.updateArt(name, path)
         }
     }
 
