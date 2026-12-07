@@ -43,41 +43,45 @@ class ApplyContent(
         return result
     }
 
-    /** One manifest track as a Room row, preserving phone-only history. */
-    fun toEntity(
-        track: ManifestTrack,
-        existing: TrackEntity?,
-        artwork: Map<String, String?>,
-    ): TrackEntity {
-        val artPath = track.artSha256?.let { artwork[it] }
-        return TrackEntity(
-            hash = track.sha256,
-            desktopId = track.id,
-            title = track.title,
-            artist = track.artist.orEmpty(),
-            album = track.album.orEmpty(),
-            albumArtist = track.albumArtist ?: track.artist.orEmpty(),
-            trackNo = track.trackNo ?: 0,
-            discNo = track.discNo ?: 0,
-            year = track.year ?: 0,
-            genre = track.genre.orEmpty(),
-            duration = track.duration ?: 0.0,
-            path = track.path,
-            artPath = artPath ?: existing?.artPath,
-            lyrics = track.lyrics?.synced ?: track.lyrics?.plain ?: existing?.lyrics,
-            rating = track.rating,
-            favorite = track.favorite,
-            playCount = existing?.playCount ?: 0,
-            lastPlayed = existing?.lastPlayed ?: 0.0,
-            curationUpdatedAt = maxOf(
-                existing?.curationUpdatedAt ?: 0.0,
-                track.curationUpdatedAt,
-            ),
-            titleSort = SortNames.key(track.title),
-            fileSize = track.size,
-            fileMtime = 0L,
-            importedAt = existing?.importedAt ?: CurationMerge.stamp(),
-        )
+    companion object {
+        /** One manifest track as a Room row, preserving phone-only history. */
+        fun toEntity(
+            track: ManifestTrack,
+            existing: TrackEntity?,
+            artwork: Map<String, String?>,
+        ): TrackEntity {
+            val artPath = track.artSha256?.let { artwork[it] }
+            // Curation is last-write-wins: a local rating/favourite edited since
+            // the manifest was built must survive the apply and go back in the
+            // report, so only a newer desktop stamp overwrites it.
+            val localStamp = existing?.curationUpdatedAt ?: 0.0
+            val remoteWins = existing == null || track.curationUpdatedAt >= localStamp
+            return TrackEntity(
+                hash = track.sha256,
+                desktopId = track.id,
+                title = track.title,
+                artist = track.artist.orEmpty(),
+                album = track.album.orEmpty(),
+                albumArtist = track.albumArtist ?: track.artist.orEmpty(),
+                trackNo = track.trackNo ?: 0,
+                discNo = track.discNo ?: 0,
+                year = track.year ?: 0,
+                genre = track.genre.orEmpty(),
+                duration = track.duration ?: 0.0,
+                path = track.path,
+                artPath = artPath ?: existing?.artPath,
+                lyrics = track.lyrics?.synced ?: track.lyrics?.plain ?: existing?.lyrics,
+                rating = if (remoteWins) track.rating else existing!!.rating,
+                favorite = if (remoteWins) track.favorite else existing!!.favorite,
+                playCount = existing?.playCount ?: 0,
+                lastPlayed = existing?.lastPlayed ?: 0.0,
+                curationUpdatedAt = maxOf(localStamp, track.curationUpdatedAt),
+                titleSort = SortNames.key(track.title),
+                fileSize = track.size,
+                fileMtime = 0L,
+                importedAt = existing?.importedAt ?: CurationMerge.stamp(),
+            )
+        }
     }
 
     /** Materialised playlist snapshots, in manifest order. */

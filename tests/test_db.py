@@ -902,7 +902,7 @@ class SyncDeviceTest(unittest.TestCase):
 
     def test_device_crud_round_trip(self):
         device_id = self.db.create_sync_device("Pixel 8", "hash-1")
-        self.assertRegex(device_id, r"^[0-9a-f]{32}$")
+        self.assertRegex(device_id, r"^dev_[0-9a-f]{16}$")
         self.assertNotEqual(self.db.create_sync_device("Tablet", "hash-2"), device_id)
 
         device = self.db.sync_device(device_id)
@@ -1022,6 +1022,39 @@ class SyncDeviceTest(unittest.TestCase):
         track = next(t for t in self.db.tracks("title") if t.id == first.id)
         self.assertEqual(track.play_count, 9)
         self.assertAlmostEqual(track.last_played, 300.0)
+
+    def test_report_merges_rating_and_favorite_onto_the_library(self):
+        device_id = self.db.create_sync_device("Pixel", "hash")
+        track = self.db.tracks("title")[0]
+        self.assertEqual(track.rating, 0)
+        self.assertFalse(track.favorite)
+
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 5, "favorite": 1, "updated_at": 200.0}],
+        )
+        merged = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(merged.rating, 5)
+        self.assertTrue(merged.favorite)
+
+        # A newer desktop edit wins over a stale phone report.
+        self.db.set_track_rating(track.id, 3)
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 1, "favorite": 0, "updated_at": 100.0}],
+        )
+        kept = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(kept.rating, 3)
+        self.assertTrue(kept.favorite)
+
+        # A phone edit after that desktop edit wins again.
+        self.db.save_sync_report(
+            device_id,
+            [{"track_id": track.id, "rating": 2, "favorite": 0, "updated_at": 9e9}],
+        )
+        applied = next(t for t in self.db.tracks("title") if t.id == track.id)
+        self.assertEqual(applied.rating, 2)
+        self.assertFalse(applied.favorite)
 
     def test_report_ignores_unknown_tracks(self):
         device_id = self.db.create_sync_device("Pixel", "hash")

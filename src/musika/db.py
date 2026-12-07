@@ -1692,7 +1692,7 @@ class Database:
 
     def create_sync_device(self, name: str, token_hash: str) -> str:
         """Create a paired device from a secret hash and return its new id."""
-        device_id = secrets.token_hex(16)
+        device_id = "dev_" + secrets.token_hex(8)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sync_devices(id, name, token_hash, created_at, settings)"
@@ -1784,7 +1784,9 @@ class Database:
                 except (KeyError, TypeError, ValueError):
                     continue
                 track = self._conn.execute(
-                    "SELECT play_count, last_played FROM tracks WHERE id = ?", (track_id,)
+                    "SELECT play_count, last_played, rating, favorite, curation_updated_at"
+                    " FROM tracks WHERE id = ?",
+                    (track_id,),
                 ).fetchone()
                 if track is None:
                     continue
@@ -1857,6 +1859,21 @@ class Database:
                     "UPDATE tracks SET play_count = ?, last_played = ? WHERE id = ?",
                     (desktop_play, desktop_last, track_id),
                 )
+                # Ratings and favourites are last-write-wins against the desktop
+                # curation timestamp, so a stale report never undoes a newer
+                # desktop edit. A winning report also restamps the row so the
+                # next manifest carries the merged value back to the phone.
+                desktop_curation = float(track["curation_updated_at"] or 0)
+                if updated_at >= desktop_curation:
+                    if (
+                        int(track["rating"] or 0) != rating
+                        or int(bool(track["favorite"])) != favorite
+                    ):
+                        self._conn.execute(
+                            "UPDATE tracks SET rating = ?, favorite = ?, curation_updated_at = ?"
+                            " WHERE id = ?",
+                            (rating, favorite, updated_at, track_id),
+                        )
                 applied += 1
             self._conn.commit()
         return applied

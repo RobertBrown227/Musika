@@ -105,7 +105,7 @@ class SyncRepository(
                     }
                     added += 1
                 }
-                batch += apply.toEntity(track, existing[track.sha256], artwork)
+                batch += ApplyContent.toEntity(track, existing[track.sha256], artwork)
                 if (batch.size >= BATCH) {
                     repository.database.trackDao().upsertAll(batch.toList())
                     batch.clear()
@@ -153,10 +153,10 @@ class SyncRepository(
                 SyncStateEntity(
                     deviceId = pairing.deviceId,
                     serverUrl = pairing.serverUrl,
-                    lastSyncAt = if (report.sent || report.failed) {
+                    lastSyncAt = if (report.failed) {
                         previous?.lastSyncAt ?: 0.0
                     } else {
-                        now
+                        report.cutoff
                     },
                     lastManifestAt = now,
                     lastReportJson = report.summary,
@@ -187,6 +187,8 @@ class SyncRepository(
         val sent: Boolean,
         val failed: Boolean,
         val summary: String?,
+        /** Phone-clock cutoff for the next report: only later edits are resent. */
+        val cutoff: Double,
     )
 
     /**
@@ -200,7 +202,17 @@ class SyncRepository(
         val state = repository.syncState()
         val since = state?.lastSyncAt ?: 0.0
         val entries = CurationReport.entries(repository.allTracks(), since)
-        if (entries.isEmpty()) return ReportOutcome(sent = false, failed = false, summary = null)
+        if (entries.isEmpty()) {
+            return ReportOutcome(
+                sent = false,
+                failed = false,
+                summary = null,
+                cutoff = CurationMerge.stamp(),
+            )
+        }
+        // Advance past exactly what was sent: a truncated batch is re-offered
+        // next sync instead of being silently skipped.
+        val cutoff = entries.maxOf { it.updatedAt }
         return try {
             val response = client.report(entries)
             ReportOutcome(
@@ -210,9 +222,10 @@ class SyncRepository(
                     ReportResponse.serializer(),
                     response,
                 ),
+                cutoff = cutoff,
             )
         } catch (e: Exception) {
-            ReportOutcome(sent = false, failed = true, summary = null)
+            ReportOutcome(sent = false, failed = true, summary = null, cutoff = since)
         }
     }
 
