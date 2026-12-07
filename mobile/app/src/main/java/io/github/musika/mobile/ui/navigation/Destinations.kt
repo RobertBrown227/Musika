@@ -1,13 +1,14 @@
 package io.github.musika.mobile.ui.navigation
 
+import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,6 +61,20 @@ enum class MusikaTab(
 object MusikaRoutes {
     const val NowPlaying = "now_playing"
 
-    // TODO(T3.5): album/{albumId}, artist/{artistId}, playlist/{playlistId} and
-    // the search result detail routes live alongside this object.
+    const val Album = "album/{albumId}"
+    const val Artist = "artist/{artistName}"
+    const val Playlist = "playlist/{playlistId}"
+
+    const val ArgAlbumId = "albumId"
+    const val ArgArtistName = "artistName"
+    const val ArgPlaylistId = "playlistId"
+
+    fun album(id: String): String = "album/${Uri.encode(id)}"
+
+    fun artist(name: String): String = "artist/${Uri.encode(name)}"
+
+    fun playlist(id: Long): String = "playlist/$id"
+
+    /** True for the full-screen route that hides the bars and mini player. */
+    fun hidesChrome(route: String?): Boolean = route == NowPlaying
 }

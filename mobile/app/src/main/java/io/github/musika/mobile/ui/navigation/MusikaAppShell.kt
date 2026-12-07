@@ -14,7 +14,10 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import io.github.musika.mobile.ui.placeholders.MiniPlayerPlaceholder
+import io.github.musika.mobile.data.AppContainer
+import io.github.musika.mobile.playback.PlaybackController
+import io.github.musika.mobile.playback.PlaybackUiState
+import io.github.musika.mobile.ui.components.MiniPlayer
 import io.github.musika.mobile.ui.theme.MusikaSystemBars
 
 /**
@@ -23,57 +26,69 @@ import io.github.musika.mobile.ui.theme.MusikaSystemBars
  *
  * Insets: the Scaffold itself does not apply window insets. Each screen's
  * TopAppBar consumes the status bar, the NavigationBar consumes the navigation
- * bar, and Now Playing pads itself. The mini player floats above the bar and
- * hides with it on non-tab routes.
+ * bar, and Now Playing pads itself.
  *
  * Predictive back: targetSdk 36 enables the system back animation. The tab
  * navigation below uses `popUpTo`/`saveState`, so back from Search, Playlists or
- * Sync returns to Library through the normal NavController transition — no
- * custom BackHandler intercepts the gesture.
+ * Sync returns to Library through the normal NavController transition.
  */
 @Composable
 fun MusikaAppShell(
+    container: AppContainer,
+    playback: PlaybackController,
+    playbackState: PlaybackUiState,
     modifier: Modifier = Modifier,
     navigation: MobileNavigation = rememberMobileNavigation(),
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
+    val route = backStackEntry?.destination?.route
 
     LaunchedEffect(backStackEntry) {
-        navigation.onRouteChanged(backStackEntry?.destination?.route)
+        navigation.onRouteChanged(route)
     }
 
     val showBars = navigation.isTabRoot
+    val showChrome = !MusikaRoutes.hidesChrome(route)
     val currentTab = navigation.currentTab
 
     // Dark icons on light surfaces, light icons on dark surfaces. Now Playing is
     // a dark full-screen route in both themes, so force light icons there.
-    MusikaSystemBars(forceDark = !showBars)
+    MusikaSystemBars(forceDark = !showChrome)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (showBars) {
+            if (showChrome) {
                 Column {
-                    // TODO(T3.4/T3.5): replace with the real mini player and
-                    // omit it entirely when there is no queue.
-                    MiniPlayerSlot {
-                        MiniPlayerPlaceholder(
-                            onClick = { navController.navigate(MusikaRoutes.NowPlaying) },
+                    if (playbackState.currentMediaId != null) {
+                        MiniPlayerSlot {
+                            MiniPlayer(
+                                state = playbackState,
+                                onOpen = { navController.navigate(MusikaRoutes.NowPlaying) },
+                                onToggle = { playback.togglePlayPause() },
+                                onNext = { playback.next() },
+                            )
+                        }
+                    }
+                    if (showBars) {
+                        MusikaBottomBar(
+                            currentTab = currentTab,
+                            onSelect = { tab -> navController.navigateToTab(tab) },
                         )
                     }
-                    MusikaBottomBar(
-                        currentTab = currentTab,
-                        onSelect = { tab -> navController.navigateToTab(tab) },
-                    )
                 }
             }
         },
     ) { innerPadding ->
         MusikaNavHost(
             navController = navController,
+            repository = container.repository,
+            storage = container.storage,
+            playback = playback,
+            playbackState = playbackState,
             modifier = Modifier.padding(innerPadding),
             onNavigateToTab = { tab -> navController.navigateToTab(tab) },
         )

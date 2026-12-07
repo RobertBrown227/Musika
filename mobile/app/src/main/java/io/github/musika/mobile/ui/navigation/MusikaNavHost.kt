@@ -1,5 +1,6 @@
 package io.github.musika.mobile.ui.navigation
 
+import android.net.Uri
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -10,30 +11,41 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
+import io.github.musika.mobile.data.LibraryRepository
+import io.github.musika.mobile.data.LibraryStorage
 import io.github.musika.mobile.design.LocalMusikaMotion
 import io.github.musika.mobile.design.MusikaEasing
-import io.github.musika.mobile.ui.placeholders.LibraryPlaceholder
-import io.github.musika.mobile.ui.placeholders.NowPlayingPlaceholder
-import io.github.musika.mobile.ui.placeholders.PlaylistsPlaceholder
-import io.github.musika.mobile.ui.placeholders.SearchPlaceholder
+import io.github.musika.mobile.playback.PlaybackController
+import io.github.musika.mobile.playback.PlaybackUiState
+import io.github.musika.mobile.ui.library.AlbumDetailScreen
+import io.github.musika.mobile.ui.library.ArtistDetailScreen
+import io.github.musika.mobile.ui.library.LibraryScreen
+import io.github.musika.mobile.ui.library.PlaylistDetailScreen
+import io.github.musika.mobile.ui.library.PlaylistsScreen
+import io.github.musika.mobile.ui.library.SearchScreen
+import io.github.musika.mobile.ui.nowplaying.NowPlayingScreen
 import io.github.musika.mobile.ui.placeholders.SyncPlaceholder
 
 /**
  * Navigation graph for the shell.
  *
- * Tabs cross-fade; Now Playing slides up over them. All durations come from the
- * motion tokens and collapse to an instant switch under Reduce motion.
- *
- * TODO(T3.5): add album/artist/playlist detail routes and pass real screens in.
+ * Tabs cross-fade; detail routes push and Now Playing slides up over them. All
+ * durations come from the motion tokens and collapse to an instant switch under
+ * Reduce motion.
  */
 @Composable
 fun MusikaNavHost(
     navController: NavHostController,
+    repository: LibraryRepository,
+    storage: LibraryStorage,
+    playback: PlaybackController,
+    playbackState: PlaybackUiState,
     modifier: Modifier = Modifier,
     onNavigateToTab: (MusikaTab) -> Unit = {},
-    onItemClick: () -> Unit = {},
 ) {
     val motion = LocalMusikaMotion.current
 
@@ -71,20 +83,86 @@ fun MusikaNavHost(
         },
     ) {
         composable(MusikaTab.Library.route) {
-            LibraryPlaceholder(
-                onNavigate = onNavigateToTab,
-                onItemClick = onItemClick,
+            LibraryScreen(
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                playbackState = playbackState,
+                onOpenAlbum = { navController.navigate(MusikaRoutes.album(it)) },
+                onOpenArtist = { navController.navigate(MusikaRoutes.artist(it)) },
+                onOpenPlaylist = { navController.navigate(MusikaRoutes.playlist(it)) },
             )
         }
         composable(MusikaTab.Search.route) {
-            SearchPlaceholder()
+            SearchScreen(
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                onOpenAlbum = { navController.navigate(MusikaRoutes.album(it)) },
+                onOpenArtist = { navController.navigate(MusikaRoutes.artist(it)) },
+                onOpenPlaylist = { navController.navigate(MusikaRoutes.playlist(it)) },
+            )
         }
         composable(MusikaTab.Playlists.route) {
-            PlaylistsPlaceholder(onItemClick = onItemClick)
+            PlaylistsScreen(
+                repository = repository,
+                onOpenPlaylist = { navController.navigate(MusikaRoutes.playlist(it)) },
+            )
         }
         composable(MusikaTab.Sync.route) {
+            // TODO(T4.4): replace with the real sync screen and service.
             SyncPlaceholder()
         }
+
+        composable(
+            route = MusikaRoutes.Album,
+            arguments = listOf(
+                navArgument(MusikaRoutes.ArgAlbumId) { type = NavType.StringType },
+            ),
+        ) { entry ->
+            val id = Uri.decode(entry.arguments?.getString(MusikaRoutes.ArgAlbumId).orEmpty())
+            AlbumDetailScreen(
+                albumId = id,
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                playbackState = playbackState,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            route = MusikaRoutes.Artist,
+            arguments = listOf(
+                navArgument(MusikaRoutes.ArgArtistName) { type = NavType.StringType },
+            ),
+        ) { entry ->
+            val name = Uri.decode(entry.arguments?.getString(MusikaRoutes.ArgArtistName).orEmpty())
+            ArtistDetailScreen(
+                artistName = name,
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                playbackState = playbackState,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            route = MusikaRoutes.Playlist,
+            arguments = listOf(
+                navArgument(MusikaRoutes.ArgPlaylistId) { type = NavType.LongType },
+            ),
+        ) { entry ->
+            val id = entry.arguments?.getLong(MusikaRoutes.ArgPlaylistId) ?: 0L
+            PlaylistDetailScreen(
+                playlistId = id,
+                repository = repository,
+                storage = storage,
+                playback = playback,
+                playbackState = playbackState,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
         composable(
             route = MusikaRoutes.NowPlaying,
             enterTransition = {
@@ -115,7 +193,10 @@ fun MusikaNavHost(
             },
         ) {
             NowPlayingHost {
-                NowPlayingPlaceholder(
+                NowPlayingScreen(
+                    state = playbackState,
+                    playback = playback,
+                    repository = repository,
                     onClose = { navController.popBackStack() },
                 )
             }
