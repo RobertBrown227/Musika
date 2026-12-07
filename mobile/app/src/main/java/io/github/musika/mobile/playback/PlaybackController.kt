@@ -230,6 +230,69 @@ class PlaybackController(
         saveSnapshot()
     }
 
+    /** Insert tracks at [index]; -1 appends. Returns how many were added. */
+    fun addToQueue(tracks: List<PlaybackTrack>, index: Int = -1): Int {
+        val mediaController = controller ?: return 0
+        val items = tracks.mapNotNull { it.toMediaItemOrNull() }
+        if (items.isEmpty()) return 0
+        val at = if (index < 0) {
+            mediaController.mediaItemCount
+        } else {
+            index.coerceIn(0, mediaController.mediaItemCount)
+        }
+        mediaController.addMediaItems(at, items)
+        refreshOriginalOrder()
+        publish()
+        saveSnapshot()
+        return items.size
+    }
+
+    /** Move one queue entry, keeping the current track playing. */
+    fun moveQueueItem(from: Int, to: Int) {
+        val mediaController = controller ?: return
+        val count = mediaController.mediaItemCount
+        if (from !in 0 until count || to !in 0 until count || from == to) return
+        mediaController.moveMediaItem(from, to)
+        refreshOriginalOrder()
+        publish()
+        saveSnapshot()
+    }
+
+    /** Drop one entry. The queue never empties into an invalid state. */
+    fun removeQueueItem(index: Int) {
+        val mediaController = controller ?: return
+        if (index !in 0 until mediaController.mediaItemCount) return
+        mediaController.removeMediaItem(index)
+        refreshOriginalOrder()
+        publish()
+        saveSnapshot()
+    }
+
+    /** Remove everything after the current track. */
+    fun clearUpcoming() {
+        val mediaController = controller ?: return
+        val current = mediaController.currentMediaItemIndex
+        if (current < 0) return
+        while (mediaController.mediaItemCount > current + 1) {
+            mediaController.removeMediaItem(mediaController.mediaItemCount - 1)
+        }
+        refreshOriginalOrder()
+        publish()
+        saveSnapshot()
+    }
+
+    /**
+     * Keep the unshuffled order in step after a queue edit.
+     *
+     * While shuffle is on the playing order is what the user is editing, so it
+     * becomes the new unshuffled order too. Turning shuffle off then preserves
+     * the order they arranged rather than resurrecting a stale one.
+     */
+    private fun refreshOriginalOrder() {
+        val mediaController = controller ?: return
+        originalItems = List(mediaController.mediaItemCount) { mediaController.getMediaItemAt(it) }
+    }
+
     fun setShuffle(enabled: Boolean) {
         val mediaController = controller ?: return
         if (enabled == shuffleEnabled) return

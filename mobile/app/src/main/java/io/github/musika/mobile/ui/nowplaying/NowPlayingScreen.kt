@@ -71,6 +71,7 @@ import io.github.musika.mobile.data.TrackEntity
 import io.github.musika.mobile.design.ArtBackdrop
 import io.github.musika.mobile.design.MusikaSpacing
 import io.github.musika.mobile.design.rememberArtColors
+import io.github.musika.mobile.ui.queue.LocalQueuePeek
 import io.github.musika.mobile.playback.PlaybackController
 import io.github.musika.mobile.playback.PlaybackUiState
 import io.github.musika.mobile.playback.RepeatMode
@@ -111,6 +112,7 @@ fun NowPlayingScreen(
     val artPath = current?.artPath ?: state.artworkUri?.path
     val colors = rememberArtColors(artPath)
     val dismissThreshold = with(LocalDensity.current) { 140.dp.toPx() }
+    val peekHost = LocalQueuePeek.current
 
     ArtBackdrop(artPath = artPath, topAlpha = 0.78f) {
         BoxWithConstraints(
@@ -168,7 +170,9 @@ fun NowPlayingScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = { showQueue = true }) {
+                    IconButton(onClick = {
+                        if (peekHost != null) peekHost.open = true else showQueue = true
+                    }) {
                         Icon(
                             Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = "Open queue",

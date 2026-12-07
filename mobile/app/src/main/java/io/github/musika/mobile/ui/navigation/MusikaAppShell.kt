@@ -22,6 +22,9 @@ import io.github.musika.mobile.data.TrackEntity
 import io.github.musika.mobile.playback.PlaybackController
 import io.github.musika.mobile.playback.PlaybackUiState
 import io.github.musika.mobile.ui.components.MiniPlayer
+import io.github.musika.mobile.ui.queue.LocalQueuePeek
+import io.github.musika.mobile.ui.queue.QueuePeekHost
+import io.github.musika.mobile.ui.queue.QueuePeekState
 import io.github.musika.mobile.ui.theme.MusikaSystemBars
 
 /**
@@ -66,8 +69,14 @@ fun MusikaAppShell(
     // a dark full-screen route in both themes, so force light icons there.
     MusikaSystemBars(forceDark = !showChrome)
 
+    val queuePeek = remember { QueuePeekState() }
+
+    androidx.compose.foundation.layout.Box(modifier = modifier.fillMaxSize()) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalQueuePeek provides queuePeek,
+    ) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
@@ -104,6 +113,9 @@ fun MusikaAppShell(
             modifier = Modifier.padding(innerPadding),
             onNavigateToTab = { tab -> navController.navigateToTab(tab) },
         )
+    }
+    }
+    QueuePeekHost(state = queuePeek, playback = playback)
     }
 }
 

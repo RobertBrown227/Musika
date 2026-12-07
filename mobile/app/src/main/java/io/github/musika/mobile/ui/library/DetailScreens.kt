@@ -67,6 +67,7 @@ import io.github.musika.mobile.playback.PlaybackUiState
 import io.github.musika.mobile.ui.components.CoverArt
 import io.github.musika.mobile.ui.components.formatDuration
 import io.github.musika.mobile.ui.components.playTracks
+import io.github.musika.mobile.ui.components.toPlaybackTrack
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -293,6 +294,8 @@ private fun DetailScaffold(
                     durationLabel = formatDuration((track.duration * 1000).toLong()),
                     seed = track.hash.hashCode(),
                     artPath = track.artPath,
+                    queueTrack = track.toPlaybackTrack(storage),
+                    queueSource = track,
                     playing = playbackState.currentMediaId == track.hash,
                     modifier = Modifier.padding(horizontal = MusikaSpacing.md),
                     onClick = { playTracks(playback, storage, tracks, track.hash) },

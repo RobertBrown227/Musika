@@ -1,5 +1,14 @@
 package io.github.musika.mobile.design.components
 
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,12 +53,35 @@ fun TrackRow(
     seed: Int,
     modifier: Modifier = Modifier,
     artPath: String? = null,
+    queueTrack: io.github.musika.mobile.playback.PlaybackTrack? = null,
+    queueSource: io.github.musika.mobile.data.TrackEntity? = null,
     playing: Boolean = false,
     onClick: () -> Unit = {},
     onPlay: () -> Unit = {},
 ) {
+    val peek = io.github.musika.mobile.ui.queue.LocalQueuePeek.current
+    var origin by remember { mutableStateOf(Offset.Zero) }
     Row(
         modifier = modifier
+            .onGloballyPositioned { coords ->
+                origin = coords.positionInRoot()
+            }
+            .pointerInput(queueTrack, peek) {
+                val state = peek
+                val track = queueTrack
+                if (state == null || track == null) return@pointerInput
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        state.beginDrag(track, queueSource, origin.x + offset.x, origin.y + offset.y)
+                    },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        state.dragBy(amount.x, amount.y)
+                    },
+                    onDragEnd = { state.endDrag() },
+                    onDragCancel = { state.endDrag() },
+                )
+            }
             .fillMaxWidth()
             .heightIn(min = MusikaSizes.minTouchTarget)
             .clip(MaterialTheme.shapes.medium)
