@@ -84,6 +84,11 @@ def main() -> int:
         help="serve over adb reverse and advertise http://127.0.0.1:PORT",
     )
     parser.add_argument("--serial", default="", help="adb serial for --usb")
+    parser.add_argument(
+        "--host",
+        default="",
+        help="address the phone should use (default 10.0.2.2, or 127.0.0.1 for --usb)",
+    )
     args = parser.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="musika-sync-e2e-"))
@@ -98,7 +103,7 @@ def main() -> int:
     db.set_track_rating(rated.id, 4)
 
     tunnel = None
-    host = "10.0.2.2"
+    host = args.host or "10.0.2.2"
     if args.usb:
         adb = usb.find_adb()
         if not adb:
@@ -106,7 +111,7 @@ def main() -> int:
             return 2
         device = usb.choose_device(usb.adb_devices(adb))
         serial = args.serial or device["serial"]
-        host = "127.0.0.1"
+        host = args.host or "127.0.0.1"
         port_wanted = args.port or usb.free_port()
         tunnel = usb.UsbTunnel(adb, serial, port_wanted)
     else:

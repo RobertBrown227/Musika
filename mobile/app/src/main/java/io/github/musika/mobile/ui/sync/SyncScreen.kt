@@ -158,8 +158,10 @@ fun SyncScreen(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Text(
-                    "Open Musika on the computer, go to Devices → Pair a phone, " +
-                        "and scan the code. Nothing leaves your local network.",
+                    "Open Musika on the computer, go to Devices, then choose Pair a " +
+                        "phone (Wi-Fi) or Pair over USB. Scan the code, or type the " +
+                        "address and code below. Nothing leaves your computer or the " +
+                        "cable.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -379,6 +381,12 @@ private fun PairedCard(
                     "Not synced yet"
                 },
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Works over Wi-Fi or the USB cable. If this address does not " +
+                    "answer, the app tries the cable automatically.",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

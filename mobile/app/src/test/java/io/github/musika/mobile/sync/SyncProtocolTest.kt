@@ -107,4 +107,27 @@ class SyncProtocolTest {
         assertEquals("1.5 KB", formatBytes(1536))
         assertEquals("2.0 MB", formatBytes(2L * 1024 * 1024))
     }
+
+    @Test
+    fun `loopback fallback keeps the port for the usb tunnel`() {
+        assertEquals(
+            "http://127.0.0.1:8731",
+            SyncApi.loopbackUrl("http://192.168.1.20:8731"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8731",
+            SyncApi.loopbackUrl("http://192.168.1.20:8731/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:9000",
+            SyncApi.loopbackUrl("http://musika.local:9000"),
+        )
+    }
+
+    @Test
+    fun `an address already on loopback has no fallback`() {
+        assertNull(SyncApi.loopbackUrl("http://127.0.0.1:8731"))
+        assertNull(SyncApi.loopbackUrl("http://localhost:8731"))
+        assertNull(SyncApi.loopbackUrl("not a url"))
+    }
 }

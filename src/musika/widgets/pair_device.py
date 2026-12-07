@@ -298,8 +298,8 @@ class PairDeviceDialog(Adw.Dialog):
         body.append(heading)
 
         hint_text = (
-            "Keep the phone plugged in. Open Musika on the phone, choose Pair, "
-            "and point the camera at this code."
+            "Keep the phone plugged in. On the phone open Sync and type the "
+            "address below with the code — no camera or Wi-Fi needed."
             if self.usb
             else "Open Musika on the phone, choose Pair, and point the camera "
             "at this code."

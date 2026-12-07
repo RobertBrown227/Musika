@@ -44,7 +44,9 @@ server over the cable with `adb reverse`:
 2. Scan the QR code shown (it contains `http://127.0.0.1:PORT`) or type that URL
    and the code in the phone's Sync tab.
 3. Keep the cable plugged in while syncing. The tunnel is re-opened quietly on
-   the next launch for any device paired this way.
+   the next launch whenever a phone is paired, and the phone falls back to
+   `127.0.0.1:<port>` when its saved Wi-Fi address does not answer — so an
+   existing Wi-Fi pairing also works over the cable, with no re-pairing.
 
 `adb` is looked up from `adb_path` in `config.json`, `MUSIKA_ADB`,
 `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `~/Android/Sdk/platform-tools/adb`, then

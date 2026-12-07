@@ -10,6 +10,7 @@ from unittest import mock
 
 from musika.config import Config
 from musika.sync import adb as usb
+from musika import window as window_module
 from musika.window import MusikaWindow
 
 
@@ -39,7 +40,8 @@ class FakeWindow:
         self.database = SimpleNamespace(sync_devices=lambda: list(devices or []))
         self.library.db = self.database
 
-    def start_sync_server(self):
+    def start_sync_server(self, host=None):
+        self.server.bound_host = host
         return self.server
 
     def make_db(self):
@@ -155,3 +157,56 @@ class PrepareTunnelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LaunchTunnelTest(unittest.TestCase):
+    """A paired phone gets a tunnel attempt on launch, before any LAN server."""
+
+    def make_stub(self, devices, *, opt_in=False):
+        calls = []
+        stub = SimpleNamespace(
+            _sync_launch_attempted=False,
+            _quitting=False,
+            library=SimpleNamespace(
+                config={"sync_start_on_launch": opt_in},
+                db=SimpleNamespace(sync_devices=lambda: list(devices)),
+            ),
+        )
+        stub.usb_pairing_async = lambda cb, **options: calls.append(("usb", options))
+        stub.start_sync_server_async = lambda cb=None: calls.append(("lan", cb))
+        stub._on_launch_usb_ready = lambda *_a: None
+        stub._on_launch_sync_ready = lambda *_a: None
+        stub.sync_start_on_launch_wanted = lambda: window_module.should_start_sync_on_launch(
+            stub.library.config, len(stub.library.db.sync_devices())
+        )
+        return stub, calls
+
+    def test_a_paired_phone_tries_the_cable_first(self):
+        stub, calls = self.make_stub([{"id": "dev_1"}])
+        MusikaWindow._maybe_start_sync_on_launch(stub)
+        self.assertEqual([call[0] for call in calls], ["usb"])
+
+    def test_the_launch_tunnel_keeps_the_server_off_the_lan(self):
+        stub, calls = self.make_stub([{"id": "dev_1"}])
+        MusikaWindow._maybe_start_sync_on_launch(stub)
+        self.assertTrue(calls[0][1].get("loopback_only"))
+
+    def test_the_launch_tunnel_uses_the_lan_server_when_opted_in(self):
+        stub, calls = self.make_stub([{"id": "dev_1"}], opt_in=True)
+        MusikaWindow._maybe_start_sync_on_launch(stub)
+        self.assertFalse(calls[0][1].get("loopback_only"))
+
+    def test_no_devices_means_no_tunnel(self):
+        stub, calls = self.make_stub([])
+        MusikaWindow._maybe_start_sync_on_launch(stub)
+        self.assertEqual(calls, [])
+
+    def test_a_failed_tunnel_falls_back_to_the_lan_server_when_opted_in(self):
+        stub, calls = self.make_stub([{"id": "dev_1"}], opt_in=True)
+        MusikaWindow._on_launch_usb_ready(stub, None, "", 0, "No phone is connected")
+        self.assertEqual([call[0] for call in calls], ["lan"])
+
+    def test_a_failed_tunnel_stays_quiet_when_not_opted_in(self):
+        stub, calls = self.make_stub([{"id": "dev_1"}], opt_in=False)
+        MusikaWindow._on_launch_usb_ready(stub, None, "", 0, "No phone is connected")
+        self.assertEqual(calls, [])

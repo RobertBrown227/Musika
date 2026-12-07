@@ -57,6 +57,12 @@ state) is byte-identical to a LAN sync.
 - Pairing over USB marks the device `settings.transport = "usb"` and records
   `settings.usb_port`. On launch the desktop re-opens the tunnel quietly for
   such devices, so plugging the cable in is enough.
+- The phone uses its saved address first and retries the same port on
+  `127.0.0.1` when that address does not answer, so a phone paired over Wi-Fi
+  keeps syncing over the cable with no re-pairing and no settings change.
+- The desktop opens the tunnel on launch whenever a phone is paired, so a
+  plugged-in cable is enough; with no cable and no `adb` it stays silent and the
+  configured start-on-launch behaviour applies as before.
 - The tunnel is removed (`adb reverse --remove tcp:PORT`) when the app quits.
   While it is up, the server is still reachable on the LAN as before — USB is an
   additional path, not a replacement.

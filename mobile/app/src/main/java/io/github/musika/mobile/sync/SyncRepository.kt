@@ -53,7 +53,7 @@ class SyncRepository(
     ): SyncResult = withContext(Dispatchers.IO) {
         val pairing = secureStore.load()
             ?: return@withContext SyncResult("failed", error = "Pair with the computer first")
-        val client = SyncClient(pairing, http)
+        val client = connect(pairing)
         var bytes = 0L
         var added = 0
         try {
@@ -229,11 +229,39 @@ class SyncRepository(
         }
     }
 
+    /**
+     * The client for this run: the saved address, or the same port on loopback
+     * when that address does not answer.
+     *
+     * The desktop keeps one port for both the LAN server and the `adb reverse`
+     * tunnel, so a phone paired over Wi-Fi can keep syncing over the cable
+     * without being re-paired or edited.
+     */
+    private fun connect(pairing: SecureStore.Pairing): SyncClient {
+        val direct = SyncClient(pairing, http)
+        try {
+            direct.probe()
+            return direct
+        } catch (exc: IOException) {
+            val loopback = SyncApi.loopbackUrl(pairing.serverUrl) ?: throw exc
+            val tunnelled = SyncClient(pairing, http, loopback)
+            try {
+                tunnelled.probe()
+            } catch (tunnel: IOException) {
+                throw IOException(
+                    "Could not reach the computer at ${pairing.serverUrl} or over USB " +
+                        "($loopback). Check the cable, Wi-Fi, or that Musika is open.",
+                    exc,
+                )
+            }
+            return tunnelled
+        }
+    }
+
     private companion object {
         const val BATCH = 50
     }
 }
-
 fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val units = listOf("KB", "MB", "GB", "TB")

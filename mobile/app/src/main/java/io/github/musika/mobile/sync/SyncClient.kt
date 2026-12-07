@@ -23,10 +23,18 @@ import javax.crypto.spec.SecretKeySpec
 class SyncClient(
     private val pairing: SecureStore.Pairing,
     private val http: OkHttpClient = SyncApi.http,
+    baseUrl: String = pairing.serverUrl,
 ) {
+
+    private val base = baseUrl.trimEnd('/')
 
     fun manifest(): SyncManifest =
         SyncApi.json.decodeFromString(get("/v1/manifest").use { it.bodyText() })
+
+    /** Unauthenticated check that this address answers; used to pick a transport. */
+    fun probe() {
+        SyncApi.ping(base, http)
+    }
 
     fun openFile(sha256: String, rangeStart: Long? = null): Response {
         val builder = signed("GET", "/v1/file/$sha256")
@@ -74,7 +82,7 @@ class SyncClient(
             nonce = nonce,
         )
         return Request.Builder()
-            .url(pairing.serverUrl.trimEnd('/') + path)
+            .url(base + path)
             .header("X-Musika-Device", pairing.deviceId)
             .header("X-Musika-Timestamp", timestamp.toString())
             .header("X-Musika-Nonce", nonce)
@@ -177,6 +185,16 @@ object SyncApi {
                 secret = paired.secret,
             )
         }
+    }
+
+    /**
+     * The same address seen from the phone's own loopback, where an `adb
+     * reverse` tunnel lands. Null when the URL already points there.
+     */
+    fun loopbackUrl(serverUrl: String): String? {
+        val url = serverUrl.toHttpUrlOrNull() ?: return null
+        if (url.host == "127.0.0.1" || url.host == "localhost") return null
+        return url.newBuilder().host("127.0.0.1").build().toString().trimEnd('/')
     }
 
     /** Validates a user-typed `host:port` before any request is made. */
