@@ -199,18 +199,8 @@ class SyncRepository(
     ): ReportOutcome {
         val state = repository.syncState()
         val since = state?.lastSyncAt ?: 0.0
-        val pending = repository.allTracks().filter { it.curationUpdatedAt > since }
-        if (pending.isEmpty()) return ReportOutcome(sent = false, failed = false, summary = null)
-        val entries = pending.take(MAX_REPORT).map {
-            ReportEntry(
-                sha256 = it.hash,
-                playCount = it.playCount,
-                lastPlayed = it.lastPlayed.takeIf { played -> played > 0.0 },
-                rating = it.rating,
-                favorite = it.favorite,
-                updatedAt = it.curationUpdatedAt,
-            )
-        }
+        val entries = CurationReport.entries(repository.allTracks(), since)
+        if (entries.isEmpty()) return ReportOutcome(sent = false, failed = false, summary = null)
         return try {
             val response = client.report(entries)
             ReportOutcome(
@@ -228,7 +218,6 @@ class SyncRepository(
 
     private companion object {
         const val BATCH = 50
-        const val MAX_REPORT = 5_000
     }
 }
 

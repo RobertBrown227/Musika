@@ -11,6 +11,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -26,12 +27,20 @@ import org.junit.runner.RunWith
  * prepare a local file. It does not assert audible output and does not need a
  * fixture checked into the repo — a silent WAV is generated in the cache.
  *
- * Requires the app-shell manifest entry for [PlaybackService] (mediaPlayback
- * foreground type) and an instrumentation runner; neither is owned by this
- * package.
+ * MediaController requires every call on its application looper (the main
+ * thread), so reads and writes go through [onMain].
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackServiceSmokeTest {
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    private fun <T> onMain(block: () -> T): T {
+        var result: T? = null
+        instrumentation.runOnMainSync { result = block() }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
 
     @Test
     fun servicePublishesSessionAndPreparesLocalFixture() {
@@ -39,11 +48,12 @@ class PlaybackServiceSmokeTest {
         val fixture = writeSilentWav(context)
 
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        val controller = future.get(15, TimeUnit.SECONDS)
+        val controller = MediaController.Builder(context, token)
+            .buildAsync()
+            .get(15, TimeUnit.SECONDS)
 
         try {
-            assertTrue("MediaController should be connected", controller.isConnected)
+            assertTrue("MediaController should be connected", onMain { controller.isConnected })
 
             val item = MediaItem.Builder()
                 .setMediaId("fixture")
@@ -55,22 +65,24 @@ class PlaybackServiceSmokeTest {
                         .build(),
                 )
                 .build()
-            controller.setMediaItem(item)
-            controller.prepare()
+            onMain {
+                controller.setMediaItem(item)
+                controller.prepare()
+            }
 
             val ready = waitUntil(READY_TIMEOUT_MS) {
-                controller.playbackState == Player.STATE_READY
+                onMain { controller.playbackState == Player.STATE_READY }
             }
             assertTrue("fixture should reach STATE_READY", ready)
-            assertEquals(1, controller.mediaItemCount)
-            assertNotNull(controller.currentMediaItem)
+            assertEquals(1, onMain { controller.mediaItemCount })
+            assertNotNull(onMain { controller.currentMediaItem })
 
-            controller.play()
-            val playing = waitUntil(READY_TIMEOUT_MS) { controller.isPlaying }
+            onMain { controller.play() }
+            val playing = waitUntil(READY_TIMEOUT_MS) { onMain { controller.isPlaying } }
             assertTrue("fixture should start playing", playing)
-            controller.pause()
+            onMain { controller.pause() }
         } finally {
-            controller.release()
+            onMain { controller.release() }
         }
     }
 

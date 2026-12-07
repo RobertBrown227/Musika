@@ -480,3 +480,55 @@ Configuration for OpenCode: see `opencode.example.jsonc` or use
 ```bash
 opencode mcp add musika -- /home/rob/Desktop/Musika/musika-mcp
 ```
+
+## Device sync (desktop, 1.6)
+
+- `src/musika/sync/` holds `hashes.py` (streaming SHA-256 with an
+  mtime/size-keyed cache in `sync_hashes`), `selection.py` (`Selection` union of
+  all/playlists/albums/artists), `manifest.py` (`musika-sync/1` payload),
+  `pairing.py` (one-time 120 s QR codes), `server.py` (threaded local HTTP),
+  `manager.py` (plan/run records) and `merge.py` (curation LWW).
+- Wire contract: `docs/sync-protocol.md`; the stdlib harness is
+  `tests/sync_harness.py` and the pinned HMAC vector must never change without
+  a `musika-sync/2`.
+- New tables: `sync_devices`, `sync_profiles`, `sync_hashes`, `sync_reports`,
+  `sync_runs`, plus additive `curation_updated_at` on tracks/albums/artists.
+  Migrations are additive; no rescan.
+- Security rules: the DB stores only the derived HMAC key
+  (`sha256(secret)` hex), never the raw pairing secret; the secret appears only
+  in the pairing response. No secret, signature, nonce or body in URLs or logs.
+  Timestamps are ±300 s and nonces are single-use. HTTP is LAN-only on trusted
+  networks; never expose the port to the internet.
+- Files are identified by content SHA-256, never by path. Streams, radio,
+  missing and unreadable files are excluded and reported.
+- UI: `views/devices.py` (Devices page), `widgets/pair_device.py` (QR dialog),
+  `widgets/sync_progress.py`. All network/IO runs on workers; the GTK loop only
+  marshals results. Preferences → Library has the Sync group.
+- Deletion only mirrors on the phone, only after a complete manifest, and only
+  inside the app-managed folder. The desktop library is never deleted.
+
+## Musika Mobile (Android, 1.6)
+
+- `mobile/` is a separate Gradle project: Kotlin, Jetpack Compose, Material 3,
+  Media3, Room, Paging 3, Coil, OkHttp, kotlinx.serialization. Contract and
+  versions: `mobile/README.md`; build/install: `docs/build-android.md`.
+- Build with `source scripts/android-env.sh` then
+  `bash scripts/build-android.sh debug`. The debug APK is signed with the debug
+  key and installs over `adb install -r`; the unsigned release APK does not.
+- `data/`: Room is the index, files are the source of truth. `LibraryStorage`
+  is the only file resolver and confines paths to the app-managed
+  `Android/data/io.github.musika.mobile/files/Music/Musika/` root. Track
+  identity is the SHA-256 `hash`. No broad storage permissions.
+- `playback/`: `PlaybackService` (`MediaSessionService`) owns ExoPlayer;
+  `PlaybackController` is the only UI seam. Queue/shuffle/repeat logic is the
+  pure `QueueStateMachine` with JVM tests.
+- `sync/`: `SecureStore` (EncryptedSharedPreferences + Keystore) keeps the
+  device id/secret; `SyncClient` signs with the derived key; `Downloader`
+  resumes `.part` files, verifies SHA-256 and renames atomically;
+  `ApplyContent` mirrors playlists/art/lyrics and deletes only into `.trash`
+  after a complete manifest; `SyncService` is a foreground `dataSync` service;
+  `CurationReport` batches ratings/favourites/play counts.
+- Keep the pinned HMAC vector in `SyncProtocolTest` green; it is the bridge to
+  the desktop protocol.
+- Tests: `cd mobile && ./gradlew :app:testDebugUnitTest` (JVM);
+  `:app:connectedDebugAndroidTest` needs an emulator/device.

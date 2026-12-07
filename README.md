@@ -9,7 +9,7 @@
 GTK 4 · libadwaita · GStreamer · SQLite — no account, no telemetry, nothing to
 sign in to.
 
-**Version 1.4**
+**Version 1.6**
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![GTK](https://img.shields.io/badge/GTK-4-3584E4?logo=gtk&logoColor=white)](https://gtk.org)
@@ -25,6 +25,26 @@ Musika-Alpha is a local-first music player built for large libraries. Point it
 at a folder and it reads the tags, caches the artwork and keeps the library in
 sync. Home brings back recent listening, local mixes, playlists and live radio;
 the rest of the app stays out of the way while the music plays.
+
+## New in V1.6
+
+- **Musika Mobile** — a native Android app (Kotlin, Jetpack Compose, Material 3,
+  Media3, Room) for the music synced to your phone: library browsing, search,
+  playlists, background playback with lock-screen and Bluetooth controls, and
+  Now Playing with queue, rating, favourites and lyrics.
+- **Device sync** — pair a phone over Wi-Fi with a QR code, then sync on
+  demand. The desktop hosts a small local server; nothing leaves your network.
+  Downloads are resumable, SHA-256 verified and atomic, so an interrupted sync
+  never loses a good file.
+- **Devices page** on the desktop: per-phone selection (entire library,
+  playlists, albums or artists), lyrics/artwork switches, storage bar, progress
+  and cancel, and a removal preview.
+- **Curation round-trip** — ratings, favourites, play counts and last-played
+  times travel both ways with last-write-wins timestamps. Smart playlists
+  arrive on the phone as snapshots.
+- **Safe deletion** — deselecting content removes only the phone copy, after a
+  complete transfer, into a seven-day `.trash`; the desktop library is never
+  deleted.
 
 ## New in V1.4
 
@@ -295,7 +315,7 @@ D-Bus and need Musika running.
 
 ## Version
 
-Musika-Alpha **1.4**. The same version is reported in **About Musika** and in
+Musika-Alpha **1.6**. The same version is reported in **About Musika** and in
 `pyproject.toml`.
 
 ## License
