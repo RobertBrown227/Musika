@@ -506,6 +506,12 @@ opencode mcp add musika -- /home/rob/Desktop/Musika/musika-mcp
   marshals results. Preferences → Library has the Sync group.
 - Deletion only mirrors on the phone, only after a complete manifest, and only
   inside the app-managed folder. The desktop library is never deleted.
+- USB sync is `sync/adb.py` plus the window's `prepare_usb_tunnel()`: the same
+  server, reached by the phone at `127.0.0.1:PORT` through
+  `adb reverse tcp:PORT tcp:PORT`. `sync_port` is persisted so the stored
+  loopback URL survives restarts; USB-paired devices store
+  `settings.transport = "usb"` and are reconnected quietly on launch. `adb` is
+  found via `adb_path`, `MUSIKA_ADB`, `ANDROID_HOME`, `~/Android/Sdk`, `PATH`.
 
 ## Musika Mobile (Android, 1.6)
 

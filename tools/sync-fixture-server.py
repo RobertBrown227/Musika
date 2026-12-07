@@ -11,9 +11,14 @@ rewrites a status file with what the desktop has received (paired devices,
 reports, track ratings, installed hashes) so the test run can be asserted from
 the outside.
 
+Add ``--usb`` to serve the same fixture over an ``adb reverse`` tunnel and
+advertise ``http://127.0.0.1:PORT`` instead (the phone must be plugged in with
+USB debugging on).
+
 Run it from the repo root:
 
     python3 tools/sync-fixture-server.py --status-file /tmp/opencode/sync-status.json
+    python3 tools/sync-fixture-server.py --usb --status-file /tmp/opencode/sync-status.json
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from musika.config import Config  # noqa: E402
 from musika.db import Database  # noqa: E402
+from musika.sync import adb as usb  # noqa: E402
 from musika.sync import pairing  # noqa: E402
 from musika.sync.server import SyncServer  # noqa: E402
 
@@ -72,6 +78,12 @@ def main() -> int:
     parser.add_argument("--status-file", required=True)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--keep", action="store_true", help="keep the temp library")
+    parser.add_argument(
+        "--usb",
+        action="store_true",
+        help="serve over adb reverse and advertise http://127.0.0.1:PORT",
+    )
+    parser.add_argument("--serial", default="", help="adb serial for --usb")
     args = parser.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="musika-sync-e2e-"))
@@ -85,11 +97,34 @@ def main() -> int:
     rated = db.tracks()[0]
     db.set_track_rating(rated.id, 4)
 
+    tunnel = None
+    host = "10.0.2.2"
+    if args.usb:
+        adb = usb.find_adb()
+        if not adb:
+            print("adb was not found", file=sys.stderr)
+            return 2
+        device = usb.choose_device(usb.adb_devices(adb))
+        serial = args.serial or device["serial"]
+        host = "127.0.0.1"
+        port_wanted = args.port or usb.free_port()
+        tunnel = usb.UsbTunnel(adb, serial, port_wanted)
+    else:
+        port_wanted = args.port
+
     server = SyncServer(db, config)
-    _host, port = server.start(host="0.0.0.0", port=args.port)
-    code = pairing.new_pair_code("10.0.2.2", port, name="Emulator desktop")
+    _host, port = server.start(host="0.0.0.0", port=port_wanted)
+    if tunnel is not None:
+        tunnel.port = port
+        tunnel.open()
+        print(f"usb tunnel: {tunnel.serial} tcp:{port} -> tcp:{port}", file=sys.stderr)
+
+    code = pairing.new_pair_code(host, port, name="Musika desktop")
     print(
-        json.dumps({"url": f"http://10.0.2.2:{port}", "code": code.code, "port": port}),
+        json.dumps(
+            {"url": f"http://{host}:{port}", "code": code.code, "port": port,
+             "transport": "usb" if tunnel is not None else "lan"}
+        ),
         flush=True,
     )
 
@@ -101,9 +136,9 @@ def main() -> int:
             settings = device.get("settings") or {}
             live = pairing.current_pair_code()
             if live is None:
-                live = pairing.new_pair_code("10.0.2.2", port, name="Emulator desktop")
+                live = pairing.new_pair_code(host, port, name="Musika desktop")
             status = {
-                "url": f"http://10.0.2.2:{port}",
+                "url": f"http://{host}:{port}",
                 "code": live.code,
                 "library": str(work),
                 "devices": [{"id": d["id"], "name": d["name"]} for d in devices],
@@ -119,6 +154,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if tunnel is not None:
+            tunnel.close()
         server.stop()
         db.close()
         if not args.keep:

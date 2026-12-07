@@ -36,6 +36,9 @@ the rest of the app stays out of the way while the music plays.
   demand. The desktop hosts a small local server; nothing leaves your network.
   Downloads are resumable, SHA-256 verified and atomic, so an interrupted sync
   never loses a good file.
+- **USB sync** — the same sync over the cable: **Devices → Pair over USB** sets
+  up an `adb reverse` tunnel, so the phone talks to `127.0.0.1` and no Wi-Fi is
+  needed. Works with USB debugging on and the cable plugged in.
 - **Devices page** on the desktop: per-phone selection (entire library,
   playlists, albums or artists), lyrics/artwork switches, storage bar, progress
   and cancel, and a removal preview.

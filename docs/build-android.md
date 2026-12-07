@@ -33,6 +33,23 @@ adb shell am start -n io.github.musika.mobile/.MainActivity
 The debug APK is signed with the local debug keystore, so it installs without
 any release secret.
 
+## Syncing over USB
+
+With USB debugging on and the phone plugged in, the desktop can bridge its sync
+server over the cable with `adb reverse`:
+
+1. Desktop → **Devices** → **Pair over USB**. It finds the phone with
+   `adb devices -l`, starts the sync server on a stable port (persisted as
+   `sync_port`) and runs `adb reverse tcp:PORT tcp:PORT`.
+2. Scan the QR code shown (it contains `http://127.0.0.1:PORT`) or type that URL
+   and the code in the phone's Sync tab.
+3. Keep the cable plugged in while syncing. The tunnel is re-opened quietly on
+   the next launch for any device paired this way.
+
+`adb` is looked up from `adb_path` in `config.json`, `MUSIKA_ADB`,
+`ANDROID_HOME`/`ANDROID_SDK_ROOT`, `~/Android/Sdk/platform-tools/adb`, then
+`PATH`. No phone-side change is needed.
+
 ## Release build and signing
 
 ```bash

@@ -876,6 +876,17 @@ class DevicesView(Gtk.Box):
         self.header_pair.add_css_class("pill")
         self.header_pair.connect("clicked", lambda _b: self.open_pair_dialog())
         header.append(self.header_pair)
+        self.header_usb = icon_text_button(
+            "Pair over USB",
+            available_icon("drive-harddisk-usb-symbolic", "phone-symbolic"),
+        )
+        self.header_usb.add_css_class("pill")
+        self.header_usb.set_tooltip_text(
+            "Pair with the phone that is plugged in; syncs travel over the cable "
+            "with adb reverse."
+        )
+        self.header_usb.connect("clicked", lambda _b: self.open_usb_pair_dialog())
+        header.append(self.header_usb)
         self.append(header)
 
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
@@ -1060,6 +1071,9 @@ class DevicesView(Gtk.Box):
     # ----------------------------------------------------------------- pairing
 
     def open_pair_dialog(self) -> None:
+        self._pairing_transport = ""
+        self._pairing_port = 0
+
         def ready(server, error) -> bool:
             if error:
                 self.win.toast(f"Could not start the sync server: {error}")
@@ -1081,15 +1095,56 @@ class DevicesView(Gtk.Box):
             return
         self.win.toast("The sync server is not available in this window")
 
+    def open_usb_pair_dialog(self) -> None:
+        """Prepare an adb reverse tunnel, then show the usual QR dialog."""
+        starter = getattr(self.win, "usb_pairing_async", None)
+        if not callable(starter):
+            self.win.toast("USB sync is not available in this window")
+            return
+        self.win.toast("Connecting over USB…")
+
+        def ready(server, _serial, port, error) -> bool:
+            if error or server is None:
+                self.win.toast(f"USB sync: {error or 'could not open the tunnel'}")
+                return False
+            from ..widgets.pair_device import PairDeviceDialog
+
+            self._pairing_transport = "usb"
+            self._pairing_port = int(port or 0)
+            dialog = PairDeviceDialog(
+                server,
+                self.library.db,
+                on_paired=self._on_paired,
+                parent=self.win,
+                host="127.0.0.1",
+                usb=True,
+            )
+            dialog.present(self.win)
+            return False
+
+        starter(ready)
+
     def _on_paired(self, device) -> None:
         device_id = str((device or {}).get("id") or "")
+        transport = str(getattr(self, "_pairing_transport", "") or "")
         if device_id:
             try:
+                update = {"last_seen": time.time()}
+                if transport:
+                    settings = dict((device or {}).get("settings") or {})
+                    settings["transport"] = transport
+                    if transport == "usb":
+                        settings["usb_port"] = int(
+                            getattr(self, "_pairing_port", 0) or 0
+                        )
+                    update["settings"] = settings
                 # Pairing proves the phone is here right now, even before the
                 # first /v1/state report arrives.
-                self.library.db.update_sync_device(device_id, last_seen=time.time())
+                self.library.db.update_sync_device(device_id, **update)
             except Exception:
                 pass
+        self._pairing_transport = ""
+        self._pairing_port = 0
         self.win.toast(f"Paired {(device or {}).get('name') or 'phone'}")
         self.reload()
 

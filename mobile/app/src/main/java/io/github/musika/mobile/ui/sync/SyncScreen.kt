@@ -97,7 +97,7 @@ fun SyncScreen(
         }
         val url = Pairing.normalizeServerUrl(serverUrl)
         if (url == null || !SyncApi.isAcceptableUrl(url)) {
-            error = "Use the local address shown on your computer, e.g. 192.168.1.20:8731"
+            error = "Use the address shown on your computer, e.g. 192.168.1.20:8731 (or 127.0.0.1:8765 over USB)"
             return
         }
         busy = true

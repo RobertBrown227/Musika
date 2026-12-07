@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import random
 import threading
@@ -109,6 +110,9 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._sync_server = None
         self._sync_launch_queued = False
         self._sync_launch_attempted = False
+        self._usb_tunnel = None
+        self._usb_serial = ""
+        self._usb_port = 0
 
         config = library.config
         self.set_default_size(
@@ -722,6 +726,88 @@ class MusikaWindow(Adw.ApplicationWindow):
                 pass
         return False
 
+    # -------------------------------------------------------- USB transport
+
+    def usb_tunnel_active(self) -> bool:
+        tunnel = getattr(self, "_usb_tunnel", None)
+        return bool(tunnel is not None and getattr(tunnel, "active", False))
+
+    def has_usb_paired_device(self) -> bool:
+        try:
+            devices = self.library.db.sync_devices() or []
+        except Exception:
+            return False
+        for device in devices:
+            settings = device.get("settings") or {}
+            if isinstance(settings, dict) and settings.get("transport") == "usb":
+                return True
+        return False
+
+    def prepare_usb_tunnel(self):
+        """Start the sync server and bridge it to the phone with adb reverse.
+
+        Runs on a worker thread: it shells out to adb. The returned port is the
+        one the phone's stored ``127.0.0.1`` URL must use.
+        """
+        from .sync import adb as usb
+
+        adb = usb.find_adb(self.library.config)
+        if not adb:
+            raise usb.AdbError(
+                "adb was not found. Install Android platform-tools, then plug the "
+                "phone in with USB debugging on."
+            )
+        device = usb.choose_device(usb.adb_devices(adb))
+        port = configured_sync_port(self.library.config) or usb.free_port()
+        try:
+            # A stable port keeps the phone's saved loopback URL working on the
+            # next launch; random ports are only used when nothing is configured.
+            self.library.config.set("sync_port", port)
+        except Exception:
+            pass
+        server = self.start_sync_server()
+        port = int(getattr(server, "port", port) or port)
+        self.stop_usb_tunnel()
+        tunnel = usb.UsbTunnel(adb, device["serial"], port).open()
+        self._usb_tunnel = tunnel
+        self._usb_serial = str(device.get("serial") or "")
+        self._usb_port = port
+        return server, self._usb_serial, port
+
+    def stop_usb_tunnel(self) -> None:
+        """Remove the adb reverse mapping; safe to call when none is active."""
+        tunnel = getattr(self, "_usb_tunnel", None)
+        self._usb_tunnel = None
+        self._usb_serial = ""
+        self._usb_port = 0
+        if tunnel is not None:
+            try:
+                tunnel.close()
+            except Exception:
+                pass
+
+    def usb_pairing_async(self, on_ready=None) -> None:
+        """Prepare the tunnel off the GTK loop, then ``on_ready(server, serial, port, error)``."""
+
+        def work() -> None:
+            try:
+                server, serial, port = self.prepare_usb_tunnel()
+            except Exception as exc:
+                error = str(exc) or "USB sync is not available"
+                GLib.idle_add(self._usb_ready, on_ready, None, "", 0, error)
+            else:
+                GLib.idle_add(self._usb_ready, on_ready, server, serial, port, "")
+
+        threading.Thread(target=work, name="musika-usb-tunnel", daemon=True).start()
+
+    def _usb_ready(self, on_ready, server, serial, port, error) -> bool:
+        if on_ready is not None:
+            try:
+                on_ready(server, serial, port, error)
+            except Exception:
+                pass
+        return False
+
     # --------------------------------------------------- launch sync lifecycle
 
     def _on_sync_realize(self, *_args) -> None:
@@ -737,6 +823,13 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._sync_launch_attempted = True
         if getattr(self, "_quitting", False):
             return False
+        has_usb = getattr(self, "has_usb_paired_device", None)
+        if callable(has_usb) and has_usb():
+            # A USB-paired phone expects its loopback tunnel to be up whenever
+            # the app is running; reconnect quietly (no adb or no cable is not
+            # an error worth a toast on every launch).
+            self.usb_pairing_async(self._on_launch_usb_ready)
+            return False
         try:
             devices = len(self.library.db.sync_devices() or [])
         except Exception:
@@ -749,6 +842,12 @@ class MusikaWindow(Adw.ApplicationWindow):
     def _on_launch_sync_ready(self, _server, error: str) -> bool:
         if error:
             self.toast(f"Could not start the sync server: {error}")
+        return False
+
+    def _on_launch_usb_ready(self, _server, _serial, _port, error: str) -> bool:
+        if error:
+            # Silent by default: most launches happen with the cable unplugged.
+            logging.getLogger(__name__).debug("USB sync not connected: %s", error)
         return False
 
     # -------------------------------------------------- metadata and curation
@@ -1127,6 +1226,7 @@ class MusikaWindow(Adw.ApplicationWindow):
         self._quitting = True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_usb_tunnel()
         self.stop_sync_server()
         app = self.get_application()
         if app is not None:
@@ -1441,5 +1541,6 @@ class MusikaWindow(Adw.ApplicationWindow):
             return True
         if self._assistant_page is not None:
             self._assistant_page.assistant.cancel()
+        self.stop_usb_tunnel()
         self.stop_sync_server()
         return False

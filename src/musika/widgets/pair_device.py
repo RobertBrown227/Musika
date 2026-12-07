@@ -217,12 +217,23 @@ class PairDeviceDialog(Adw.Dialog):
 
     __gtype_name__ = "MusikaPairDeviceDialog"
 
-    def __init__(self, server, database, on_paired=None, parent=None) -> None:
-        super().__init__(title="Pair a phone")
+    def __init__(
+        self,
+        server,
+        database,
+        on_paired=None,
+        parent=None,
+        *,
+        host: str | None = None,
+        usb: bool = False,
+    ) -> None:
+        super().__init__(title="Pair over USB" if usb else "Pair a phone")
         self.server = server
         self.database = database
         self._on_paired = on_paired
         self.parent_window = parent
+        self.host_override = host
+        self.usb = bool(usb)
         self._alive = True
         self._paired = False
         self._session: PairingSession | None = None
@@ -238,7 +249,9 @@ class PairDeviceDialog(Adw.Dialog):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
         header.set_show_end_title_buttons(False)
-        header.set_title_widget(Adw.WindowTitle(title="Pair a phone"))
+        header.set_title_widget(
+            Adw.WindowTitle(title="Pair over USB" if self.usb else "Pair a phone")
+        )
         toolbar.add_top_bar(header)
 
         self._stack = Gtk.Stack()
@@ -276,17 +289,22 @@ class PairDeviceDialog(Adw.Dialog):
         body.add_css_class("pair-device")
         body.set_valign(Gtk.Align.CENTER)
 
-        heading = Gtk.Label(label="Scan with Musika on your phone", xalign=0.5)
+        heading = Gtk.Label(
+            label="Scan with Musika on your phone", xalign=0.5
+        )
         heading.add_css_class("title-2")
         heading.set_wrap(True)
         heading.set_justify(Gtk.Justification.CENTER)
         body.append(heading)
 
-        hint = Gtk.Label(
-            label="Open Musika on the phone, choose Pair, and point the camera "
-            "at this code.",
-            xalign=0.5,
+        hint_text = (
+            "Keep the phone plugged in. Open Musika on the phone, choose Pair, "
+            "and point the camera at this code."
+            if self.usb
+            else "Open Musika on the phone, choose Pair, and point the camera "
+            "at this code."
         )
+        hint = Gtk.Label(label=hint_text, xalign=0.5)
         hint.add_css_class("dim-label")
         hint.add_css_class("caption")
         hint.set_wrap(True)
@@ -387,7 +405,7 @@ class PairDeviceDialog(Adw.Dialog):
 
     def _start_session(self) -> None:
         address = getattr(self.server, "address", None)
-        host = server_host(address)
+        host = self.host_override or server_host(address)
         port = int((address or (host, 0))[1] or getattr(self.server, "port", 0) or 0)
         try:
             devices = self.database.sync_devices()

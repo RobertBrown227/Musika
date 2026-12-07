@@ -42,6 +42,27 @@ pairing sessions.
 
 The server must never be exposed to the internet. See §11.
 
+### 2.1 USB (`adb reverse`)
+
+USB is the same HTTP transport, tunnelled over the cable by adb. The desktop
+runs `adb reverse tcp:PORT tcp:PORT` for the paired phone, so the phone's
+`127.0.0.1:PORT` reaches the desktop's `127.0.0.1:PORT` — the sync server keeps
+listening on `0.0.0.0` as usual. The pairing URL, and the URL the phone stores,
+are `http://127.0.0.1:PORT`; everything after pairing (manifest, ranges, report,
+state) is byte-identical to a LAN sync.
+
+- `PORT` is the server's port. It is persisted in `sync_port` so the phone's
+  saved loopback URL survives desktop restarts; a free port is chosen the first
+  time.
+- Pairing over USB marks the device `settings.transport = "usb"` and records
+  `settings.usb_port`. On launch the desktop re-opens the tunnel quietly for
+  such devices, so plugging the cable in is enough.
+- The tunnel is removed (`adb reverse --remove tcp:PORT`) when the app quits.
+  While it is up, the server is still reachable on the LAN as before — USB is an
+  additional path, not a replacement.
+- No phone-side difference: the app validates loopback like any other private
+  address and signs requests exactly the same way.
+
 All paths below are absolute (`/v1/...`). The HMAC covers the request target
 exactly as sent, including any query string and its encoding; it never includes
 the scheme, host or port.
